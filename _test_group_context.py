@@ -182,7 +182,7 @@ async def main() -> int:
             await bot.persona_reply(m3, "group:GC2", "随便聊聊", proactive=True)
             proactive_text = seen.get("text", "")
             check("随机接话注入当前话题", "【当前群话题" in proactive_text and "终末地新版本" in proactive_text, proactive_text)
-            check("随机接话开 high 思考", seen.get("reasoning") == "high", seen.get("reasoning"))
+            check("随机接话用 max 思考", seen.get("reasoning") == "max", seen.get("reasoning"))
         finally:
             persona.raw_complete = orig_raw
             group_context._topics_cache.clear()

@@ -94,8 +94,10 @@
 | `QQ_BOT_TEXT_MODEL` | 人格文本模型（当前 `deepseek-flash`，DeepSeek 官方 `api.deepseek.com`）；**知识库构建不要占用它** |
 | `QQ_BOT_VL_MODEL` | 视觉模型（当前也是 `deepseek-flash`，与文本同 Key/端点，支持图片输入） |
 | `QQ_BOT_VL_DESCRIBE` | 当前 `1`（两阶段）：DS 带 6.6k 字人设单阶段看图会认错颜色，必须让视觉先做客观描述 |
-| `QQ_BOT_CHAT_MAX_TOKENS` | 当前 `4096`；DS 是推理模型，512 在复杂图/长思考时可能被 reasoning 吃光；人格聊天统一开 `high` |
-| `QQ_BOT_TEXT_REASONING_EFFORT` | 保留配置（`low/high/max`）；当前人格聊天在代码里固定 `high`，此变量主要给其他文本调用 |
+| `QQ_BOT_CHAT_MAX_TOKENS` | 当前 `4096`；DS 是推理模型，512 在复杂图/长思考时可能被 reasoning 吃光 |
+| `QQ_BOT_PASSIVE_REASONING` | 被动回复（@/单聊）思考强度，默认 `high`，目标 15 秒内 |
+| `QQ_BOT_PROACTIVE_REASONING` | 主动接话思考强度，默认 `max`，可接受慢几秒 |
+| `QQ_BOT_TEXT_REASONING_EFFORT` | 保留配置（`low/high/max`）；给非人格文本调用兜底 |
 | `QQ_BOT_CHAT_DELAY_MIN/MAX` | 人格回复前随机延迟（默认 0.5/1.8 秒）；`0/0` 关闭 |
 | `QQ_BOT_CHAT_SPLIT` | 长回复拆条开关（线上 `1`）；`SPLIT_CHARS` 默认 80，`SPLIT_MAX` 默认 2 |
 | `QQ_BOT_RANDOM_REPLY` | 群友随机接话概率（默认 `0` 完全关闭；建议 `0.02~0.05`），支持 `0.03`/`3%`/`3` |
@@ -104,7 +106,7 @@
 | `QQ_BOT_RANDOM_REPLY_WINDOW` | 欲望累计窗口秒数，超过则重新累计（默认 180） |
 | `QQ_BOT_GROUP_TOPICS` | 随机接话前用主模型总结当前群话题（缓存 60 秒）；默认 `1`，`0` 关闭 |
 | `QQ_BOT_PROACTIVE_WINDOW_MINUTES` | 随机接话只看最近多少分钟群聊（默认 5，1~30）；超时/旧话题不接 |
-| `QQ_BOT_CHAT_TIMEOUT` | 文本模型超时秒数（线上 `90`；随机接话开 `high` 需要留足时间） |
+| `QQ_BOT_CHAT_TIMEOUT` | 文本模型超时秒数（线上 `25`；被动 high 目标 15 秒内，主动 max 留余量） |
 | `QQ_BOT_CUOTU_COOLDOWN` | `/搓图` 同一会话同一人的冷却秒数（默认 3；`0` 关闭） |
 | `QQ_BOT_MEMORY` | 黑话/印象/称呼总开关（默认 `1`） |
 | `QQ_BOT_MEMORY_LEARN_MINUTES` | 自动学习间隔分钟（线上 60；`0` 关闭） |

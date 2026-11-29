@@ -101,6 +101,14 @@ CHAT_SPLIT = (os.getenv("QQ_BOT_CHAT_SPLIT", "0") or "0").strip().lower() in (
 CHAT_SPLIT_CHARS = max(30, int(os.getenv("QQ_BOT_CHAT_SPLIT_CHARS", "80") or 80))
 CHAT_SPLIT_MAX = max(2, min(4, int(os.getenv("QQ_BOT_CHAT_SPLIT_MAX", "2") or 2)))
 
+# 思考强度：被动聊天优先 15 秒内；主动接话可以慢一点，用 max 多想一会儿。
+PASSIVE_REASONING = (os.getenv("QQ_BOT_PASSIVE_REASONING", "high") or "high").lower()
+PROACTIVE_REASONING = (os.getenv("QQ_BOT_PROACTIVE_REASONING", "max") or "max").lower()
+if PASSIVE_REASONING not in ("low", "high", "max"):
+    PASSIVE_REASONING = "high"
+if PROACTIVE_REASONING not in ("low", "high", "max"):
+    PROACTIVE_REASONING = "max"
+
 
 def _env_prob(name: str, default: float = 0.0) -> float:
     """读概率：支持 0.05 / 5% / 5 三种写法，统一到 0~1。"""
@@ -2978,6 +2986,8 @@ async def persona_reply(
         log.info("[人格] 命中敏感词，已静默: scope=%s", scope)
         return
 
+    reasoning = PROACTIVE_REASONING if proactive else PASSIVE_REASONING
+
     quote = quoted_content(message)
     media_meta: dict = {}
     images = await collect_vision_images(message, media_meta)
@@ -3155,7 +3165,7 @@ async def persona_reply(
         ctx = await group_ctx.render(
             gid,
             exclude_id=str(getattr(message, "id", "") or ""),
-            limit=15 if proactive else None,
+            limit=24 if proactive else None,
             since_ts=(time.time() - proactive_window * 60.0) if proactive else 0.0,
         )
         if ctx:
@@ -3166,7 +3176,7 @@ async def persona_reply(
         if proactive:
             try:
                 topics = await group_ctx.topics(
-                    gid, limit=20, minutes=proactive_window
+                    gid, limit=30, minutes=proactive_window
                 )
             except Exception as exc:  # noqa: BLE001
                 log.warning("[群话题] 读取失败，跳过注入：%s", exc)
@@ -3209,7 +3219,9 @@ async def persona_reply(
             "先看【当前群话题】，只接最近还在聊的那个；如果同时有多个话题，"
             "选最近 3 条消息里的那个，不要翻旧账。"
             f"只接最近 {proactive_window:.0f} 分钟内的内容；更早的旧话题不要接。"
-            "顺着当前话题接一句；不要答非所问，不要重复别人刚说过的话，也不要把整段群聊复述一遍。\n"
+            "顺着当前话题接一句；不要答非所问，不要重复别人刚说过的话，也不要把整段群聊复述一遍。"
+            "先判断这个话题是否还在进行：如果最后几条已经收尾，就轻轻接最后一句，不要硬续。"
+            "不要重复你最近说过的话或固定句式；能接具体的人或具体细节就接具体细节。\n"
             + topic_hint
             + model_text
         )
@@ -3234,8 +3246,8 @@ async def persona_reply(
                 model_text = media_note + "\n" + model_text
             reply = await persona.generate(
                 history, model_text, scope,
-                temperature=0.5 if factual else 0.8,
-                reasoning="high",
+                temperature=0.5 if factual else (0.9 if proactive else 0.8),
+                reasoning=reasoning,
             )
         elif images:
             # 描述失败：退回单次视觉调用（仍带打标线索 + 媒体说明）
@@ -3247,8 +3259,8 @@ async def persona_reply(
         else:
             reply = await persona.generate(
                 history, model_text, scope,
-                temperature=0.5 if factual else 0.8,
-                reasoning="high",
+                temperature=0.5 if factual else (0.9 if proactive else 0.8),
+                reasoning=reasoning,
             )
     elif images:
         if hints:
@@ -3259,8 +3271,8 @@ async def persona_reply(
     else:
         reply = await persona.generate(
             history, model_text, scope,
-            temperature=0.5 if factual else 0.8,
-            reasoning="high",
+            temperature=0.5 if factual else (0.9 if proactive else 0.8),
+            reasoning=reasoning,
         )
     if not reply:
         log.info("[人格] 本轮无回复: scope=%s", scope)
