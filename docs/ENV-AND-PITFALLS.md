@@ -125,6 +125,10 @@
 | `QQ_BOT_USAGE_REPORT_TOP_CNY` | 日报按群花费显示门槛（默认 `0.5` 元）；只列超过门槛的群，并尽量显示群名（`data/group_names.json` 缓存） |
 | `QQ_BOT_R6_KEY` / `QQ_BOT_R6_KEY_EXPIRE` | Arenyze key 与到期日（到期前管理员会被私聊提醒） |
 | `QQ_BOT_R6_TIMEOUT` | R6 接口超时秒数（默认 25） |
+| `QQ_BOT_ZZZ` | 绝区零 `/体力` 开关（默认 `1`） |
+| `QQ_BOT_ZZZ_SERVER` | 绝区零服务器（国服 `prod_gf_cn`） |
+| `QQ_BOT_ZZZ_TIMEOUT` | 米游社便笺接口超时（默认 15 秒） |
+| `QQ_BOT_STAMINA_DB` | 体力绑定 SQLite（默认 `data/stamina.db`，600 权限） |
 | `QQ_BOT_NEWS_POLL_MINUTES` | 公告轮询间隔（`0` = 关闭主动推送） |
 | `QQ_BOT_NEWS_BILI` | 明日方舟是否用 B 站动态（默认 `1`；`0` 回退官网公告） |
 | `QQ_BOT_NEWS_BILI_MID` | 明日方舟官方 B 站 UID（默认 `161775300`） |

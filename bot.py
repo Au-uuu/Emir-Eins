@@ -53,6 +53,7 @@ import usage_store
 import video_frames
 import watchdog
 import websearch
+import zzz
 from chat_store import ChatStore
 from image_store import (
     ImageStore,
@@ -64,6 +65,7 @@ from image_store import (
 from push_store import PushStore
 from r6_bind import R6BindStore
 from raw_events import get_raw, install as install_raw_events
+from stamina_store import StaminaStore
 from uploader import MediaUploader, UploadError
 
 load_dotenv()
@@ -287,6 +289,7 @@ class Cooldown:
 dedup = DedupCache()
 cooldown = Cooldown(GROUP_REPLY_COOLDOWN)
 cuotu_cooldown = Cooldown(CUOTU_COOLDOWN)
+stamina_cooldown = Cooldown(10)
 
 # 被动回复 msg_seq 计数：QQ 按「msg_id + msg_seq」去重，而 SDK 的 reply() 永远发
 # seq=1 且不自增——同一条消息回第二条必被 40054005 整条拒掉（/图库 预览的
@@ -363,6 +366,9 @@ push_store = PushStore()
 # R6 战绩查询：用户 openid → 绑定的 R6 昵称（`/r6` 直查用）
 bind_store = R6BindStore()
 
+# 体力查询：当前只有绝区零，Cookie 存 data/stamina.db（600）
+stamina_store = StaminaStore()
+
 # ---------------------------------------------------------------------------
 # 图片上传结果（file_info）缓存
 #
@@ -432,6 +438,7 @@ HELP_TEXT = (
     "　　　/印象　看本机对你的印象\n"
     "【梗库】/梗 查 词　联网查梗并记下；/梗　看最近收录　更多用法：/help 梗\n"
     "【搓图】/搓图 表情名 要加的字　例：/搓图 睦子米 今天也不想上班　/搓图 列表\n"
+    "【体力】/体力　查绝区零电量　私聊绑定：/绑定体力 绝区零 <UID> <Cookie>\n"
     "【接话】/接话 [5%|0.03|关|默认]　调整本群随机接话概率\n"
     "\n"
     "【收藏】/添加 关键词…　引用一张图片后回复；也可以先发图，再发「添加 关键词」（10 分钟内）\n"
@@ -549,6 +556,20 @@ HELP_TOPICS = {
         "聊天里问「X 是什么梗」时，本机会先查梗库；没有就联网搜，并把结果\n"
         "在后台整理成词条。后台学黑话时也会挑把握较大的词去联网核实。"
     ),
+    "体力": (
+        "【体力 · 绝区零实时便笺】\n"
+        "\n"
+        "查询：/体力　（只在私聊；会带账号 Cookie，不进群）\n"
+        "绑定：/绑定体力 绝区零 <UID> <Cookie>\n"
+        "解绑：/解绑体力\n"
+        "\n"
+        "Cookie 需要包含 ltoken（或 ltoken_v2）和 ltuid（或 ltuid_v2），\n"
+        "写成 ltoken=...; ltuid=... 即可。\n"
+        "Cookie 等同账号登录凭证，只存在服务器 data/stamina.db（600 权限），\n"
+        "不会写日志、不会发群；怀疑泄露就在米游社退出登录。\n"
+        "\n"
+        "目前只接绝区零；方舟/终末地后续用森空岛 token。"
+    ),
     "搓图": (
         "【搓图 · 完整用法】\n"
         "\n"
@@ -590,6 +611,8 @@ HELP_TOPIC_ALIASES = {
     "查梗": "梗",
     "表情包": "搓图",
     "做图": "搓图",
+    "绝区零": "体力",
+    "zzz": "体力",
 }
 
 
@@ -655,6 +678,11 @@ HELP_RE = re.compile(r"^/(?:help|帮助|菜单)\s*(.*)$", re.IGNORECASE | re.DOT
 # 今日运势：/今日运势 或 /运势（必须带斜杠；裸词留给闲聊）
 FORTUNE_RE = re.compile(r"^/(?:今日)?运势\s*$", re.DOTALL)
 
+# 体力：/体力（目前只接绝区零）；绑定只在私聊
+STAMINA_RE = re.compile(r"^/体力(?:\s+(.*))?$", re.DOTALL)
+ZZZ_BIND_RE = re.compile(r"^/(?:绑定体力|绑定zzz)(?:\s+(.*))?$", re.DOTALL)
+ZZZ_UNBIND_RE = re.compile(r"^/(?:解绑体力|解绑zzz)(?:\s+(.*))?$", re.DOTALL)
+
 # 管理员登记指令（**只在私聊可用，且不对外展示**）：「管理员 <口令>」
 ADMIN_RE = re.compile(r"^/?管理员\s*(.*)$", re.DOTALL)
 ADMIN_EN_RE = re.compile(r"^/?admin\b\s*(.*)$", re.IGNORECASE | re.DOTALL)
@@ -718,6 +746,14 @@ def normalize_incoming(raw: str) -> str:
     text = (raw or "").replace("\u2005", " ").replace("\u00a0", " ")
     text = _strip_markup(text)
     return _LEADING_MENTION_RE.sub("", text).strip()
+
+
+def _loggable_content(text: str) -> str:
+    """绑定体力会带 Cookie，日志里只留占位，绝不能把凭证写进 journal。"""
+    raw = text or ""
+    if raw.startswith(("/绑定体力", "/绑定zzz")):
+        return "[敏感绑定命令]"
+    return raw
 
 
 def split_keywords(raw: str) -> list[str]:
@@ -3531,6 +3567,91 @@ async def do_slang(message, scope: str, text: str) -> None:
     await message.reply(content=f"{arg}：{row['meaning']}（{tag}）")
 
 
+async def do_stamina_bind(message, scope: str, text: str) -> None:
+    """/绑定体力 绝区零 <UID> <Cookie>；只在私聊。"""
+    if scope != "c2c":
+        await message.reply(
+            content="体力绑定会带账号 Cookie，只能在私聊里做。私聊发 /绑定体力 绝区零 <UID> <Cookie>。"
+        )
+        return
+    match = ZZZ_BIND_RE.match(text)
+    arg = ((match.group(1) if match else "") or "").strip()
+    parts = arg.split(None, 2)
+    if len(parts) < 3:
+        await message.reply(content=zzz.bind_hint())
+        return
+    game, uid, cookie = parts[0], parts[1].strip(), parts[2].strip()
+    if zzz.normalize_game(game) != "zzz":
+        await message.reply(content="目前只支持绝区零：/绑定体力 绝区零 <UID> <Cookie>")
+        return
+    try:
+        cookie = zzz.validate_cookie(cookie)
+    except ValueError as exc:
+        await message.reply(content=f"Cookie 格式不对：{exc}")
+        return
+    owner = author_openid(message)
+    if not owner:
+        await message.reply(content="拿不到你的用户标识，绑定失败。")
+        return
+    stamina_store.set_zzz(owner, uid, zzz.default_server(), cookie)
+    await message.reply(
+        content=(
+            f"已绑定绝区零 UID {uid}。\n"
+            "Cookie 只存在服务器 data/stamina.db（600 权限），不会写日志、不会发群。\n"
+            "发 /体力 查电量。"
+        )
+    )
+
+
+async def do_stamina_unbind(message, scope: str, text: str) -> None:
+    """/解绑体力：删除当前私聊用户的绝区零绑定。"""
+    if scope != "c2c":
+        await message.reply(content="请在私聊里解绑。")
+        return
+    owner = author_openid(message)
+    if not owner:
+        await message.reply(content="拿不到你的用户标识。")
+        return
+    ok = stamina_store.delete_zzz(owner)
+    await message.reply(content="已解绑绝区零体力。" if ok else "你还没有绑定绝区零。")
+
+
+async def do_stamina(message, scope: str, text: str) -> None:
+    """/体力：查绝区零实时电量（只在私聊，避免 Cookie 账号信息进群）。"""
+    if scope != "c2c":
+        await message.reply(
+            content="体力查询会带账号 Cookie，只在私聊里用：私聊发 /体力。"
+        )
+        return
+    if not zzz.enabled():
+        await message.reply(content="绝区零体力查询已关闭。")
+        return
+    owner = author_openid(message)
+    binding = stamina_store.get_zzz(owner)
+    if not binding:
+        await message.reply(content=zzz.bind_hint())
+        return
+    if not stamina_cooldown.allow(f"zzz:{owner}"):
+        await message.reply(content="体力查询冷却中，10 秒后再试。")
+        return
+    try:
+        note = await asyncio.to_thread(
+            zzz.fetch_note, binding["uid"], binding["server"], binding["cookie"]
+        )
+    except zzz.ZzzAuthError as exc:
+        await message.reply(content=f"绝区零 Cookie 失效：{exc}。请 /解绑体力 后重新绑定。")
+        return
+    except zzz.ZzzError as exc:
+        log.warning("[体力] 绝区零查询失败：%s", exc)
+        await message.reply(content=f"绝区零查询失败：{exc}")
+        return
+    except Exception as exc:  # noqa: BLE001
+        log.exception("[体力] 绝区零查询异常：%s", exc)
+        await message.reply(content="绝区零查询异常，稍后再试。")
+        return
+    await message.reply(content=zzz.format_note(note))
+
+
 async def do_cuotu(message, api, scope: str, scene_id: str, text: str) -> None:
     """/搓图：把一句话画进角色表情的空白气泡。"""
     match = CUOTU_RE.match(text)
@@ -3843,6 +3964,18 @@ async def handle_command(message, api, scope: str, scene_id: str, content: str) 
         await do_slang(message, store_scope, text)
         return True
 
+    if ZZZ_BIND_RE.match(text):
+        await do_stamina_bind(message, scope, text)
+        return True
+
+    if ZZZ_UNBIND_RE.match(text):
+        await do_stamina_unbind(message, scope, text)
+        return True
+
+    if STAMINA_RE.match(text):
+        await do_stamina(message, scope, text)
+        return True
+
     if CUOTU_RE.match(text):
         await do_cuotu(message, api, scope, scene_id, text)
         return True
@@ -4051,7 +4184,7 @@ class MyClient(botpy.Client):
             "[群@] group=%s %s: %s%s",
             message.group_openid,
             (message.author.member_openid or "")[:8],
-            content,
+            _loggable_content(content),
             " [+图片]" if has_image else "",
         )
         remember_recent_image(
@@ -4086,7 +4219,7 @@ class MyClient(botpy.Client):
                 message.group_openid,
                 message.id,
                 author_openid(message),
-                content,
+                _loggable_content(content),
                 author_display_name(message),
             )
             await persona_reply(message, f"group:{message.group_openid}", content)
@@ -4151,7 +4284,7 @@ class MyClient(botpy.Client):
         log.info(
             "[群全量] group=%s %s%s",
             message.group_openid,
-            content[:60],
+            _loggable_content(content)[:60],
             " [+@本机]" if mentions_me else "",
         )
         remember_recent_image(
@@ -4185,7 +4318,7 @@ class MyClient(botpy.Client):
             message.group_openid,
             message.id,
             author_openid(message),
-            content,
+            _loggable_content(content),
             author_display_name(message),
         )
 
@@ -4231,7 +4364,7 @@ class MyClient(botpy.Client):
 
         content = normalize_incoming(message.content)
         has_image = pick_image_attachment(message.attachments) is not None
-        log.info("[单聊] %s%s", content, " [+图片]" if has_image else "")
+        log.info("[单聊] %s%s", _loggable_content(content), " [+图片]" if has_image else "")
 
         openid = getattr(message.author, "user_openid", None) or getattr(
             message.author, "member_openid", None

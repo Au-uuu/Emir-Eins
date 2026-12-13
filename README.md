@@ -9,6 +9,8 @@
 |---|---|
 | `bot.py` | 机器人主体：事件处理、指令、去重、限流 |
 | `cuotu.py` | 搓图：模板注册、文字换行/缩字号、JPEG 渲染 |
+| `zzz.py` | 绝区零实时便笺（体力/电量）查询 |
+| `stamina_store.py` | 体力查询绑定（Cookie 存 600 权限 SQLite） |
 | `assets/` | 静态素材（搓图模板、中文字体） |
 | `.env` | 凭据与配置（**不要外传、不要提交仓库**） |
 | `.env.example` | 配置模板 |
@@ -236,6 +238,34 @@
 来自 MIT 项目 [`anyliew/meme_emoji`](https://github.com/anyliew/meme_emoji) 和
 梗鲸档案馆 #280 的空白底图；字体为 `assets/fonts/NotoSansSC-Bold.ttf`
 （SIL Open Font License）。
+
+## 体力查询（绝区零）
+
+第一版只做**绝区零被动查询**，不做定时提醒。
+
+```text
+/绑定体力 绝区零 <UID> <Cookie>   # 只在私聊
+/体力                              # 只在私聊
+/解绑体力
+```
+
+- 数据源：米游社实时便笺
+  `api-takumi-record.mihoyo.com/event/game_record_zzz/api/zzz/note`
+- Cookie 需要含 `ltoken`（或 `ltoken_v2`）+ `ltuid`（或 `ltuid_v2`）；
+- 电量按 `energy.restore` 回满剩余秒数推算，360 秒/点；
+- Cookie 存 `data/stamina.db`（600 权限），不写日志、不进群；
+- `/绑定体力` 的日志只记 `[敏感绑定命令]`；
+- `/体力` 10 秒冷却，防止连续打接口。
+
+配置：
+
+```ini
+QQ_BOT_ZZZ=1
+QQ_BOT_ZZZ_SERVER=prod_gf_cn
+QQ_BOT_ZZZ_TIMEOUT=15
+```
+
+方舟/终末地后续走森空岛 token，不在这一版里。
 
 ## 游戏公告推送（明日方舟 / 终末地）
 
