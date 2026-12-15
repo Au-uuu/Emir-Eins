@@ -89,6 +89,62 @@ async def main() -> int:
         bot.chat = orig_chat
         bot.persona.raw_complete = orig_raw
 
+    print("[6] 过期消息自动进摘要（不再要求先攒够 summary_every 条）")
+    import sqlite3
+    import time as _time
+
+    exp_store = ChatStore(
+        db_path=os.path.join(TMP, "chat_exp.db"),
+        max_messages=200,
+        memory_minutes=60,
+        recent_messages=20,
+        summary_every=50,
+    )
+    await exp_store.append("c2c:U", "昨天的约定", "【肯定】记住了")
+    conn = sqlite3.connect(os.path.join(TMP, "chat_exp.db"))
+    conn.execute(
+        "UPDATE messages SET ts = ? WHERE scope = 'c2c:U'",
+        (_time.time() - 2 * 3600,),
+    )
+    conn.commit()
+    conn.close()
+    check("旧消息已过期但触发摘要", await exp_store.should_summarize("c2c:U") is True)
+    old, covered, msgs = await exp_store.summary_input("c2c:U")
+    check("摘要输入是过期旧消息", len(msgs) == 2 and msgs[0]["content"] == "昨天的约定", msgs)
+    await exp_store.set_summary("c2c:U", "用户昨天和本机有约定", covered)
+    check("摘要写入后不再触发", await exp_store.should_summarize("c2c:U") is False)
+    check("摘要可读回", await exp_store.summary("c2c:U") == "用户昨天和本机有约定")
+    conn = sqlite3.connect(os.path.join(TMP, "chat_exp.db"))
+    left = conn.execute("SELECT COUNT(*) FROM messages WHERE scope='c2c:U'").fetchone()[0]
+    conn.close()
+    check("已摘要的过期消息被清理", left == 0, left)
+
+    print("[7] ensure_summary：回复前同步补摘要")
+    pre_store = ChatStore(
+        db_path=os.path.join(TMP, "chat_pre.db"),
+        max_messages=200, memory_minutes=20, recent_messages=20, summary_every=50,
+    )
+    await pre_store.append("c2c:PRE", "三天前的约定", "【肯定】记住")
+    conn = sqlite3.connect(os.path.join(TMP, "chat_pre.db"))
+    conn.execute("UPDATE messages SET ts = ? WHERE scope = 'c2c:PRE'", (_time.time() - 3 * 86400,))
+    conn.commit()
+    conn.close()
+
+    async def fake_pre_raw(prompt, text, session="memory-summary", **kwargs):
+        return "1. 用户三天前和本机有约定"
+
+    orig_chat2 = bot.chat
+    orig_raw2 = bot.persona.raw_complete
+    bot.chat = pre_store
+    bot.persona.raw_complete = fake_pre_raw
+    try:
+        await bot.ensure_summary("c2c:PRE")
+        check("回复前已生成摘要", "三天前" in (await pre_store.summary("c2c:PRE")), await pre_store.summary("c2c:PRE"))
+        check("摘要后不再重复", await pre_store.should_summarize("c2c:PRE") is False)
+    finally:
+        bot.chat = orig_chat2
+        bot.persona.raw_complete = orig_raw2
+
     print(f"\n失败 {failures} 项")
     return 1 if failures else 0
 

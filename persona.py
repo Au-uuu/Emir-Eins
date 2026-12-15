@@ -566,7 +566,13 @@ def _request_sync(
     usage = data.get("usage") or {}
     oc = usage.get("opencode") or {}
     cache = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
-    reasoning = (oc.get("tokens") or {}).get("reasoning", 0)
+    # OpenCode Go 把思考 token 放在 opencode.tokens.reasoning；
+    # DeepSeek 官方 API 放在 completion_tokens_details.reasoning_tokens，两处都读
+    reasoning = int(
+        (oc.get("tokens") or {}).get("reasoning")
+        or (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+        or 0
+    )
     if usage:
         try:
             usage_store.record(session or "unknown", payload.get("model", ""), kind, usage)

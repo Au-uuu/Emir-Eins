@@ -21,6 +21,7 @@ import tempfile
 import time
 import urllib.parse
 from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 
 import botpy
 from botpy.message import C2CMessage, GroupMessage
@@ -293,8 +294,9 @@ class DedupCache:
 class Cooldown:
     """按 key 限流，防止在 50 人群里被全量消息刷屏。"""
 
-    def __init__(self, seconds: float):
+    def __init__(self, seconds: float, maxsize: int = 2048):
         self.seconds = seconds
+        self.maxsize = maxsize
         self._last: dict[str, float] = {}
 
     def allow(self, key: str) -> bool:
@@ -303,6 +305,10 @@ class Cooldown:
         if last is not None and now - last < self.seconds:
             return False
         self._last[key] = now
+        if len(self._last) > self.maxsize:
+            # 防泄漏：key 是 openid/场景，长期运行只增不减；丢掉最旧的一半
+            for k in sorted(self._last, key=self._last.get)[: len(self._last) // 2]:
+                self._last.pop(k, None)
         return True
 
 
@@ -3208,6 +3214,27 @@ async def _summarize_scope(scope: str) -> None:
         log.warning("[记忆] 摘要失败 scope=%s：%s", scope, exc)
 
 
+async def ensure_summary(scope: str) -> None:
+    """
+    回复前补一下摘要：如果库里有过期未摘要的旧对话（比如几小时/几天前聊的），
+    先把它压成长期记忆再取上下文，本轮回复就能用上；没有待摘要的立刻返回。
+    只有首次回来/攒够条数时才多一次小模型调用（通常 <1.5s）。
+    """
+    if scope in _summary_tasks or not hasattr(chat, "should_summarize"):
+        return
+    try:
+        if not await chat.should_summarize(scope):
+            return
+    except Exception as exc:  # noqa: BLE001
+        log.warning("[记忆] 回复前检查摘要失败：%s", exc)
+        return
+    _summary_tasks.add(scope)
+    try:
+        await _summarize_scope(scope)
+    finally:
+        _summary_tasks.discard(scope)
+
+
 async def maybe_summarize(scope: str) -> None:
     """每 N 条触发一次早期对话摘要；后台跑，不阻塞回复。"""
     if scope in _summary_tasks:
@@ -3248,6 +3275,20 @@ def _message_links(text: str) -> list[str]:
         if url:
             out.append(url)
     return out
+
+
+_BEIJING_TZ = timezone(timedelta(hours=8))
+_WEEKDAYS_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def beijing_now_text() -> str:
+    """人格场景提示用的当前时间（明确按北京时间，不依赖服务器时区）。"""
+    now = datetime.now(_BEIJING_TZ)
+    return f"{now:%Y-%m-%d} {_WEEKDAYS_CN[now.weekday()]} {now:%H:%M}"
+
+
+def _beijing_today() -> str:
+    return datetime.now(_BEIJING_TZ).strftime("%Y-%m-%d")
 
 
 async def persona_reply(
@@ -3339,8 +3380,12 @@ async def persona_reply(
             await append_chat(scope, content, None)
         return
 
+    # 旧对话如果已经过期但还没摘要，趁这一轮先补摘要，让本轮就能接上长期记忆
+    await ensure_summary(scope)
     history = await chat.history(scope)
     # 场景提示：让模型知道这是群聊还是单聊。否则群聊里容易把随便一个群友叫「主人」。
+    # （时间提示放本轮输入里而不是 history 头部：history 头部放每分钟变化的时间会打断前缀缓存）
+    time_note = f"【当前时间】{beijing_now_text()}（北京时间）。\n"
     if scope.startswith("group:"):
         scene_note = (
             "【当前场景】群聊。对方是未知个体，不是主人；"
@@ -3439,6 +3484,7 @@ async def persona_reply(
     factual = bool(
         penguin_ctx or ark_ctx or lore_ctx or enemy_ctx or kb_ctx or meme_ctx or search_should
     )
+    link_read = False
     if search_should:
         summary = await asyncio.to_thread(websearch.search, content)
         if summary:
@@ -3450,9 +3496,18 @@ async def persona_reply(
                 task.add_done_callback(_meme_tasks.discard)
         else:
             log.info("[websearch] no result: %s", content[:30])
+            # 兜底：DashScope 搜索偶尔 400/抽风（脏话/敏感词查询常见）。DeepSeek 官方端点
+            # 支持服务端深度思考搜索，这里把「先搜索再回答」交给角色模型自己跑，别直接放弃。
+            if persona.link_read_enabled() and not proactive:
+                link_read = True
+                model_text = (
+                    "（这类问题需要最新事实：联网搜索工具已开启，请先搜索核实再回答；"
+                    f"当前日期是 {_beijing_today()}，别把旧活动/旧版本当成最新。"
+                    "查不到就直说没查到，别编。）\n" + model_text
+                )
+                log.info("[联网] 两步式无结果，改用 DeepSeek 服务端深度搜索")
     # DeepSeek 服务端读链接：消息/引用里有普通网页链接时，让模型自己打开看完再答。
     # B 站视频已由 bili 模块解析标题/简介/抽帧，不重复读；时效提问已走上面的搜索。
-    link_read = False
     if (
         not media
         and not proactive
@@ -3542,7 +3597,17 @@ async def persona_reply(
         )
     # 话题判断：不强行把新图/新消息当独立话题，也不让它盲目接旧话题。
     # 让主模型结合历史自己判断“延续还是新话题”，拿不准以当前消息为主。
-    model_text = MEDIA_NEW_TOPIC_NOTE + "\n" + model_text
+    # 当前时间放本轮输入开头（北京时间），让人设能自然报时/知道早晚，也不污染历史缓存。
+    model_text = time_note + MEDIA_NEW_TOPIC_NOTE + "\n" + model_text
+    # 未识别的斜杠指令（比如打错的 /语言、记错的 /xxx）：明确告诉模型按速查表纠错，
+    # 不要在 persona 回复里编造不存在的功能（线上曾把不存在的指令胡诌成别的）。
+    if content.startswith("/"):
+        model_text = (
+            "（对方发来的 `/...` 不在本机已登记指令里，多半是打错字或记错了。"
+            "请对照【自身功能速查】：如果有字形/读音相近的指令，直接指出正确写法并简短说明用途"
+            "（例如 /语言 → /语音）；确实没有相近的就说没有，别编造不存在的功能。）\n"
+            + model_text
+        )
     # 离线打标线索（Camie）：已收录角色的特征→标签映射，帮模型报出角色名。
     # 视频抽帧不做打标（几十帧逐个打太慢，且视频重点通常是动作/场景）。
     hints = await tagger_hints(images) if images and not video_frames_used else ""
@@ -3626,7 +3691,7 @@ async def persona_reply(
         if voice_api is not None:
             try:
                 wav = await asyncio.to_thread(
-                    voice.tts, voice.clean_text(reply), voice.tts_voice()
+                    voice.tts, voice.prepare_speech(reply), voice.tts_voice()
                 )
                 scene = scope.split(":", 1)[1]
                 if await send_voice_bytes(
@@ -4003,6 +4068,7 @@ async def do_voice(message, api, scope: str, scene_id: str, text: str) -> None:
             content=f"太长了：{len(body)} 字，语音最多 {limit} 字，挑短一点的说。"
         )
         return
+    spoken = voice.prepare_speech(body)
     hit = sensitive.filter.hit(body)
     if hit:
         log.info("[语音] 命中敏感词，已拒绝：%s", hit)
@@ -4013,7 +4079,7 @@ async def do_voice(message, api, scope: str, scene_id: str, text: str) -> None:
         await message.reply(content=f"语音冷却中，{VOICE_COOLDOWN:.0f} 秒后再试。")
         return
     try:
-        wav = await asyncio.to_thread(voice.tts, body, voice_id)
+        wav = await asyncio.to_thread(voice.tts, spoken, voice_id)
     except voice.VoiceError as exc:
         log.warning("[语音] TTS 失败：%s", exc)
         await message.reply(content="语音合成失败了，稍后再试。")
@@ -4026,7 +4092,7 @@ async def do_voice(message, api, scope: str, scene_id: str, text: str) -> None:
     if not ok:
         await message.reply(content="语音发送失败了，稍后再试。")
         return
-    log.info("[语音] TTS %d 字 voice=%s：%s", len(body), voice_id, body[:30])
+    log.info("[语音] TTS %d 字 voice=%s：%s", len(spoken), voice_id, spoken[:30])
 
 
 async def do_otto(message, api, scope: str, scene_id: str, text: str) -> None:

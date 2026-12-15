@@ -140,6 +140,23 @@ def clean_text(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip())
 
 
+_TTS_TAG_RE = re.compile(r"【[^【】]{1,12}】")
+_TTS_MARKUP_RE = re.compile(r"[*_`#>]+")
+
+
+def prepare_speech(text: str) -> str:
+    """朗读前清理人设标签/轻量 Markdown。
+
+    实测 TTS 会把「【注视】」念成「注视」（ASR 回听像「住室」），自动语音回复
+    里必须把【标签】去掉；如果整句只有标签，则退回原文，交给调用方决定。
+    """
+    raw = clean_text(text)
+    s = _TTS_TAG_RE.sub("", raw)
+    s = _TTS_MARKUP_RE.sub("", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s or raw
+
+
 def help_text() -> str:
     return (
         "用法：/语音 [海星|暗潮] <要读的文字>\n"

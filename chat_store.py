@@ -4,6 +4,9 @@
 职责：
   - 每个会话（群 / 单聊）各自保存最近的消息，**互不串台**
   - 双重过期：条数上限（默认 100 条）+ 存活时间上限（默认 20 分钟）
+  - 存活时间只决定「还喂不喂给模型」：过期消息不再进 history，但在后台压缩成
+    「长期记忆摘要」之前会留在库里（由 maybe_summarize 按过期/条数触发），
+    摘要写成功后再物理清理；避免聊得不够多时过期消息被直接删掉、什么都没记住
   - 只发了图片这类「无正文」的消息也会记一笔，让紧接着的下一句能接得上
 
 目录结构：
@@ -186,12 +189,8 @@ class ChatStore:
                     "VALUES (?, ?, ?, ?)",
                     (scope, "assistant", reply_text, now),
                 )
-            # 过期清理一：活得太久
-            conn.execute(
-                "DELETE FROM messages WHERE scope = ? AND ts < ?",
-                (scope, now - self.ttl_seconds),
-            )
-            # 过期清理二：只留最近 max_messages 条，避免库无限增长
+            # 只按条数裁剪（防库无限增长）；过期消息不再由写入直接删——先留给
+            # maybe_summarize 压成长期记忆，摘要写成功后再清理（见 _set_summary_sync）
             conn.execute(
                 "DELETE FROM messages WHERE scope = ? AND id NOT IN ("
                 "    SELECT id FROM messages WHERE scope = ? ORDER BY id DESC LIMIT ?"
@@ -216,40 +215,46 @@ class ChatStore:
             return "", 0
         return (row["summary"] or ""), int(row["covered_id"] or 0)
 
+    def _eligible_for_summary(self, conn, scope: str, covered: int, cutoff: float):
+        """还没摘要、且不占用「最近 recent_messages 条原文」名额的消息。
+
+        规则：最近 recent_messages 条里**未过期**的留给原文上下文；其余（更早的、
+        或已经超过 TTL 的）都可以进摘要。过期消息即使落在这 N 条里也进摘要——
+        因为它们再也不会被 history 喂给模型，不摘要就等于彻底忘了。
+        """
+        rows = conn.execute(
+            "SELECT id, role, content, ts FROM messages "
+            "WHERE scope = ? ORDER BY id ASC",
+            (scope,),
+        ).fetchall()
+        tail = rows[-self.recent_messages:] if len(rows) > self.recent_messages else rows
+        keep_ids = {int(r["id"]) for r in tail if float(r["ts"]) >= cutoff}
+        return [
+            r for r in rows
+            if int(r["id"]) > covered and int(r["id"]) not in keep_ids
+        ]
+
     def _should_summarize_sync(self, scope: str) -> bool:
         cutoff = time.time() - self.ttl_seconds
         summary, covered = self._summary_state_sync(scope)
         with self._connect() as conn:
-            total = conn.execute(
-                "SELECT COUNT(*) AS n FROM messages WHERE scope = ? AND ts >= ?",
-                (scope, cutoff),
-            ).fetchone()
-            early_count = int(total["n"] if total else 0) - self.recent_messages
-            if early_count <= 0:
-                return False
-            row = conn.execute(
-                "SELECT COUNT(*) AS n FROM ("
-                "  SELECT id FROM messages WHERE scope = ? AND ts >= ? "
-                "  ORDER BY id ASC LIMIT ?"
-                ") WHERE id > ?",
-                (scope, cutoff, early_count, covered),
-            ).fetchone()
-        return bool(row and int(row["n"]) >= self.summary_every)
+            eligible = self._eligible_for_summary(conn, scope, covered, cutoff)
+        if not eligible:
+            return False
+        # 条件一：攒够 summary_every 条早期消息（和原来一样）
+        if len(eligible) >= self.summary_every:
+            return True
+        # 条件二：已经有消息过期了——再不压摘要它们就永远离开上下文了
+        return any(float(r["ts"]) < cutoff for r in eligible)
 
     def _summary_input_sync(self, scope: str):
         cutoff = time.time() - self.ttl_seconds
         summary, covered = self._summary_state_sync(scope)
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT id, role, content FROM messages "
-                "WHERE scope = ? AND ts >= ? ORDER BY id ASC",
-                (scope, cutoff),
-            ).fetchall()
-        early = rows[: -self.recent_messages] if len(rows) > self.recent_messages else []
-        early = [r for r in early if int(r["id"]) > covered]
-        if not early:
+            eligible = self._eligible_for_summary(conn, scope, covered, cutoff)
+        if not eligible:
             return summary, covered, []
-        early = early[:120]  # 控制单次 prompt，不要一次塞几百条
+        early = eligible[:120]  # 控制单次 prompt，不要一次塞几百条
         covered_id = int(early[-1]["id"])
         messages = [
             {"role": r["role"], "content": r["content"]} for r in early
@@ -257,13 +262,21 @@ class ChatStore:
         return summary, covered_id, messages
 
     def _set_summary_sync(self, scope: str, summary: str, covered_id: int) -> None:
+        now = time.time()
+        cutoff = now - self.ttl_seconds
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO summaries(scope, summary, covered_id, updated_at) "
                 "VALUES (?, ?, ?, ?) ON CONFLICT(scope) DO UPDATE SET "
                 "summary = excluded.summary, covered_id = excluded.covered_id, "
                 "updated_at = excluded.updated_at",
-                (scope, (summary or "").strip(), int(covered_id), time.time()),
+                (scope, (summary or "").strip(), int(covered_id), now),
+            )
+            # 已被摘要覆盖且已过期的行可以物理清理了；未过期的早期行留着（最多 200 条，
+            # 由写入时的条数裁剪兜底），避免误删仍可能在 recent 窗口里的原文。
+            conn.execute(
+                "DELETE FROM messages WHERE scope = ? AND id <= ? AND ts < ?",
+                (scope, int(covered_id), cutoff),
             )
 
     def _clear_sync(self, scope: str) -> int:

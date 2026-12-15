@@ -65,7 +65,7 @@
 | 文件 | 内容 | 能否删 |
 |---|---|---|
 | `data/images.db` + `images/` + `thumbs/` | 图库（图片、关键词、层级、缩略图） | ❌ 删了图库就没了 |
-| `data/chat.db` | 人格聊天记忆（**按场景**：`c2c:<openid>` / `group:<openid>`，默认 100 条） | 可删（丢记忆） |
+| `data/chat.db` | 人格聊天记忆（**按场景**：`c2c:<openid>` / `group:<openid>`，默认 100 条，线上 200）+ 长期摘要 `summaries`；过期消息先保留待摘要再清理 | 可删（丢记忆） |
 | `data/group_context.db` | 群聊上下文缓冲（最近 60 条 / 120 分钟；只存文字与媒体占位） | 可删（丢群聊背景） |
 | `data/memory.db` | 黑话 / 人物印象 / 称呼（按群隔离；自动条目可删） | 可删（丢记忆） |
 | `data/meme.db` | 全局梗库（跨群共享；手写/联网/对话来源） | 可删（丢梗库） |
@@ -95,8 +95,8 @@
 | `QQ_BOT_VL_MODEL` | 视觉模型（当前也是 `deepseek-flash`，与文本同 Key/端点，支持图片输入） |
 | `QQ_BOT_VL_DESCRIBE` | 当前 `1`（两阶段）：DS 带 6.6k 字人设单阶段看图会认错颜色，必须让视觉先做客观描述 |
 | `QQ_BOT_CHAT_MAX_TOKENS` | 当前 `4096`；DS 是推理模型，512 在复杂图/长思考时可能被 reasoning 吃光 |
-| `QQ_BOT_PASSIVE_REASONING` | 被动回复（@/单聊）思考强度，默认 `high`，目标 15 秒内 |
-| `QQ_BOT_PROACTIVE_REASONING` | 主动接话思考强度，默认 `max`，可接受慢几秒 |
+| `QQ_BOT_PASSIVE_REASONING` | 被动回复（@/单聊）思考强度，默认 `max`（1214 实测 max 只比 high 慢约 0.2s，1.15~1.4s） |
+| `QQ_BOT_PROACTIVE_REASONING` | 主动接话思考强度，默认 `max` |
 | `QQ_BOT_TEXT_REASONING_EFFORT` | 保留配置（`low/high/max`）；给非人格文本调用兜底 |
 | `QQ_BOT_CHAT_DELAY_MIN/MAX` | 人格回复前随机延迟（默认 0.5/1.8 秒）；`0/0` 关闭 |
 | `QQ_BOT_CHAT_SPLIT` | 长回复拆条开关（线上 `1`）；`SPLIT_CHARS` 默认 80，`SPLIT_MAX` 默认 2 |
@@ -106,7 +106,7 @@
 | `QQ_BOT_RANDOM_REPLY_WINDOW` | 欲望累计窗口秒数，超过则重新累计（默认 180） |
 | `QQ_BOT_GROUP_TOPICS` | 随机接话前用主模型总结当前群话题（缓存 60 秒）；默认 `1`，`0` 关闭 |
 | `QQ_BOT_PROACTIVE_WINDOW_MINUTES` | 随机接话只看最近多少分钟群聊（默认 5，1~30）；超时/旧话题不接 |
-| `QQ_BOT_CHAT_TIMEOUT` | 文本模型超时秒数（线上 `25`；被动 high 目标 15 秒内，主动 max 留余量） |
+| `QQ_BOT_CHAT_TIMEOUT` | 文本模型超时秒数（线上 `25`；被动 max 实测 1~3s，服务端深度搜索兜底约 12s，留余量） |
 | `QQ_BOT_CUOTU_COOLDOWN` | `/搓图` 同一会话同一人的冷却秒数（默认 3；`0` 关闭） |
 | `QQ_BOT_MEMORY` | 黑话/印象/称呼总开关（默认 `1`） |
 | `QQ_BOT_MEMORY_LEARN_MINUTES` | 自动学习间隔分钟（线上 60；`0` 关闭） |
@@ -115,7 +115,11 @@
 | `QQ_BOT_GROUP_CONTEXT` | 群聊上下文缓冲开关（默认 `1`）；`0` 关闭 |
 | `QQ_BOT_GROUP_CONTEXT_MAX` / `_MINUTES` / `_CHARS` | 最近条数 / 分钟数 / 注入字数上限（线上 60 / 120 / 4000） |
 | `QQ_BOT_CHAT_MEMORY` / `_MINUTES` | 人格记忆：每会话条数 / 存活分钟（线上 200 / 60） |
-| `QQ_BOT_CHAT_RECENT` / `_SUMMARY_EVERY` | 最近保留原文条数 / 多少条触发摘要（线上 20 / 50） |
+| `QQ_BOT_CHAT_RECENT` / `_SUMMARY_EVERY` | 最近保留未过期原文条数 / 多少条触发摘要（线上 20 / 50）；另有过期旧对话也会触发摘要（回复前 `ensure_summary` 同步补） |
+| `QQ_BOT_GIF_FRAMES` | 单发 GIF 抽帧数（默认 5，2~8；重复帧去重；描述预算随帧数放宽） |
+| `QQ_BOT_LINK_READ` | DeepSeek 服务端读链接/联网工具开关（默认 1，仅官方端点 + deepseek-flash 生效） |
+| `QQ_BOT_VOICE*` / `QQ_BOT_TTS_*` | DeepSeek 语音：`VOICE=1`、`VOICE_REPLY=1`（私聊语音回语音）、`TTS_VOICE=stella`（海星）/`tide`（暗潮）、`TTS_MAX_CHARS=150`、`VOICE_COOLDOWN=5`；朗读前自动去掉【标签】 |
+| `QQ_BOT_OTTO*` | 电棍活字印刷 `/活字印刷`：`OTTO=1`、`OTTO_MAX_CHARS=60`、`OTTO_YSDD=1`、`OTTO_COOLDOWN=5`、`OTTO_ASSETS=assets/otto` |
 | `QQ_BOT_VIDEO_MODE` | 视频处理：`frames`（默认）/ `url` / `off`；`FRAME_INTERVAL` 10s、`MIN_FRAMES` 9、`MAX_FRAMES` 30；超上限自动放宽间隔 |
 | `QQ_BOT_ARKDATA*` / `QQ_BOT_ARKENEMY` / `QQ_BOT_ARKLORE` | 数值/敌人/语音快照路径；每日 12:00 检查 7 张上游表，只提醒不自动下载 |
 | `QQ_BOT_BILI*` | B 站解析：`BILI=1`、`MAX_MB=40`、`INTERVAL=10`、`MIN_FRAMES=9`、`MAX_FRAMES=24` |

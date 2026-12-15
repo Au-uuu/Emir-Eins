@@ -101,6 +101,7 @@
 | 2026-12-15 | 接入 DeepSeek 语音：`/语音` TTS 语音条、收到语音自动 ASR 转写、私聊语音回语音；顺带接入服务端读链接工具（deepseek_read_url） | [deepseek-voice-and-link](changes/2026-12-15-deepseek-voice-and-link.md) |
 | 2026-12-15 | 1214 提速后的读图/思考优化：GIF 抽帧 3→5 帧并去重、视觉描述预算按帧数放宽（不再被 400 字截断）、被动聊天思考默认改 max | [gif-and-reasoning-tuning](changes/2026-12-15-gif-and-reasoning-tuning.md) |
 | 2026-12-15 | 新增 `/活字印刷`（别名 `/otto`、`/电棍`）：文字拼成电棍 OTTO 原声语音条，支持原声大碟拼音同音触发、引用消息朗读 | [otto-hzys](changes/2026-12-15-otto-hzys.md) |
+| 2026-12-15 | 功能自查：修复长期记忆摘要从不触发（过期消息先摘要再清理、回复前 ensure_summary）；人格加北京时间/未知指令纠错；语音去【标签】；搜索失败兜底 DeepSeek 深度搜索；reasoning 日志/Cooldown/文档修正 | [self-review-chat-polish](changes/2026-12-15-self-review-chat-polish.md) |
 
 ## 约定
 

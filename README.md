@@ -420,13 +420,14 @@ https://t.bilibili.com/{opus_id}
 
 ### 长期记忆摘要
 
-每累计 **50 条**对话（`QQ_BOT_CHAT_SUMMARY_EVERY`），把**最近 20 条以前**的早期
-对话交给 DS 压成 **3~5 条事实**，存进 `chat.db` 的 `summaries` 表；最近
-**20 条**始终保留原文（`QQ_BOT_CHAT_RECENT`）。
+每累计 **50 条**早期对话（`QQ_BOT_CHAT_SUMMARY_EVERY`），**或**有旧对话超过存活时间
+（`QQ_BOT_CHAT_MEMORY_MINUTES`，线上 60 分钟）还没摘要，就把「最近 20 条未过期原文以外」
+的消息交给 DS 压成 **3~5 条事实**，存进 `chat.db` 的 `summaries` 表；最近 **20 条**未过期
+原文始终保留（`QQ_BOT_CHAT_RECENT`）。过期消息不再在写入时直接删除，而是先留给摘要，
+摘要写成功后才清理。
 
-- 摘要只在后台跑，不阻塞回复；
-- 下次对话时以 `【长期记忆摘要】` 作为 system 消息注入；
-- 已有摘要会和新增对话合并，始终控制在 3~5 条；
+- 下一次对话前会先检查（`ensure_summary`）：有到期/过期的旧对话就同步补摘要，本轮就能用上；
+- 摘要写完后以 `【长期记忆摘要】` 作为 system 消息注入；已有摘要会和新增对话合并，控制在 3~5 条；
 - 删 `data/chat.db` 会同时丢摘要和最近对话。
 
 ### 活人感（延迟 / 分条）
@@ -436,9 +437,6 @@ https://t.bilibili.com/{opus_id}
   （`QQ_BOT_PASSIVE_REASONING` / `QQ_BOT_PROACTIVE_REASONING` 可覆盖）。
   1214 实测：low ≈1.0s、high ≈1.0~1.2s、max ≈1.15~1.4s，max 只慢约 0.2s，
   所以被动也拉满；`QQ_BOT_CHAT_TIMEOUT=25` 作为硬上限。`/` 指令不经过模型，速度不变。
-- 超过 `QQ_BOT_CHAT_SPLIT_CHARS`（默认 80 字）的回复会拆成最多
-  `QQ_BOT_CHAT_SPLIT_MAX`（默认 2）条短消息发送，条间再停 0.35~0.9 秒；
-  `QQ_BOT_CHAT_SPLIT=0` 关闭（默认关，线上已开）。
 - 超过 `QQ_BOT_CHAT_SPLIT_CHARS`（默认 80 字）的回复会拆成最多
   `QQ_BOT_CHAT_SPLIT_MAX`（默认 2）条短消息发送，条间再停 0.35~0.9 秒；
   `QQ_BOT_CHAT_SPLIT=0` 关闭（默认关，线上已开）。

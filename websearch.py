@@ -148,21 +148,19 @@ def search(query: str) -> str:
             data = json.loads(resp.read().decode("utf-8", "replace"))
         choices = data.get("choices") or []
         if not choices:
-            log.warning("[??] ?????? choices????")
+            log.warning("[联网] 搜索返回里没有 choices，已忽略")
             return ""
         out = ((choices[0].get("message") or {}).get("content") or "").strip()
         log.info(
-            "[??] ??? %s?%.1fs?%d ??freshness=%s?",
-            query[:40], time.time() - started, len(out), fresh or "??",
+            "[联网] 检索「%s」 %.1fs，%d 字（freshness=%s）",
+            query[:40], time.time() - started, len(out), fresh or "自动",
         )
         return out
     except Exception as exc:  # noqa: BLE001
         log.warning(
-            "[??] ?????%.1fs??????%s",
+            "[联网] 检索失败（%.1fs），已忽略：%s",
             time.time() - started, exc,
         )
-        return ""
-        log.info("[联网] 检索失败，已忽略：%s", exc)
         return ""
 
 

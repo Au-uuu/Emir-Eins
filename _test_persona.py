@@ -27,6 +27,10 @@ os.environ["QQ_BOT_MEMORY"] = "0"
 os.environ["QQ_BOT_MEMORY_DB"] = os.path.join(tempfile.mkdtemp(), "mem.db")
 os.environ["QQ_BOT_CHAT_DB"] = os.path.join(tempfile.mkdtemp(), "chat.db")
 os.environ["QQ_BOT_USAGE"] = "0"
+# 线上 .env 把 CHAT_MEMORY 设成 200、TAGGER 设成 0；本文件要断言默认 100 条和打标线索，
+# 显式钉住这两个值，避免服务器上跑测试时被 .env 泄漏带挂。
+os.environ["QQ_BOT_CHAT_MEMORY"] = "100"
+os.environ["QQ_BOT_TAGGER"] = "1"
 # 测试不要真的等延迟/拆条；相关行为由 _test_chat_style.py 单独测。
 os.environ["QQ_BOT_CHAT_DELAY_MIN"] = "0"
 os.environ["QQ_BOT_CHAT_DELAY_MAX"] = "0"
@@ -156,7 +160,21 @@ async def main() -> int:
         "SELECT COUNT(*) FROM messages WHERE scope='c2c:u1' AND content='21分钟前的旧话'"
     ).fetchone()[0]
     conn.close()
-    check("写入时物理清理过期行", n == 0, f"残留 {n} 行")
+    check("过期旧话先保留，不会直接丢弃", n == 1, f"只剩 {n} 行")
+    check("过期旧话触发长期摘要", await ttl_store.should_summarize("c2c:u1") is True)
+    _old, _covered, _msgs = await ttl_store.summary_input("c2c:u1")
+    check(
+        "摘要输入含过期旧话、不含未过期原文",
+        [m["content"] for m in _msgs] == ["21分钟前的旧话"],
+        str(_msgs),
+    )
+    await ttl_store.set_summary("c2c:u1", "用户提过 21 分钟前的旧话", _covered)
+    conn = sqlite3.connect(ttl_path)
+    n2 = conn.execute(
+        "SELECT COUNT(*) FROM messages WHERE scope='c2c:u1' AND content='21分钟前的旧话'"
+    ).fetchone()[0]
+    conn.close()
+    check("摘要写完后物理清理过期行", n2 == 0, f"残留 {n2} 行")
 
     # ---------------- 3. 回复流程 ----------------
     print("\n[3] 回复流程的静默策略")
