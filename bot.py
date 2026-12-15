@@ -42,6 +42,7 @@ import meme
 import memory_store
 import names
 import notices
+import otto
 import penguin
 import persona
 import random_reply
@@ -96,6 +97,9 @@ CUOTU_COOLDOWN = max(0.0, float(os.getenv("QQ_BOT_CUOTU_COOLDOWN", "3") or 0))
 
 # 语音限流：同一会话同一人两次 /语音 的最小间隔（秒）
 VOICE_COOLDOWN = max(0.0, float(os.getenv("QQ_BOT_VOICE_COOLDOWN", "5") or 0))
+
+# 电棍活字印刷限流：同一会话同一人两次 /活字印刷 的最小间隔（秒）
+OTTO_COOLDOWN = max(0.0, float(os.getenv("QQ_BOT_OTTO_COOLDOWN", "5") or 0))
 
 # 人格聊天：同一会话的最小回复间隔（秒），防止连点烧 token；0 = 不限流
 CHAT_COOLDOWN = float(os.getenv("QQ_BOT_CHAT_COOLDOWN", "5") or 0)
@@ -306,6 +310,7 @@ dedup = DedupCache()
 cooldown = Cooldown(GROUP_REPLY_COOLDOWN)
 cuotu_cooldown = Cooldown(CUOTU_COOLDOWN)
 voice_cooldown = Cooldown(VOICE_COOLDOWN)
+otto_cooldown = Cooldown(OTTO_COOLDOWN)
 stamina_cooldown = Cooldown(10)
 
 # 被动回复 msg_seq 计数：QQ 按「msg_id + msg_seq」去重，而 SDK 的 reply() 永远发
@@ -461,6 +466,7 @@ HELP_TEXT = (
     "【梗库】/梗 查 词　联网查梗并记下；/梗　看最近收录　更多用法：/help 梗\n"
     "【搓图】/搓图 表情名 要加的字　例：/搓图 睦子米 今天也不想上班　/搓图 列表\n"
     "【语音】/语音 [海星|暗潮] 文字　让本机用语音说出来（引用消息后 /语音 可朗读）\n"
+    "【电棍】/活字印刷 文字　用电棍原声活字印刷念一句（引用消息可念引用内容）\n"
     "【体力】/体力　查绝区零电量　私聊绑定：/绑定体力 绝区零 <UID> <Cookie>\n"
     "【接话】/接话 [5%|0.03|关|默认]　调整本群随机接话概率\n"
     "\n"
@@ -622,6 +628,18 @@ HELP_TOPICS = {
         "　识别失败时会退回 QQ 的参考文本，都拿不到才说没听清。\n"
         "别名：/朗读、/说话 与 /语音 同义。"
     ),
+    "活字印刷": (
+        "【电棍活字印刷 · 完整用法】\n"
+        "\n"
+        "用法：/活字印刷 <文字>\n"
+        "　例：/活字印刷 我是电棍　/活字印刷 今天来点大家想看的东西\n"
+        "　引用一条消息后只发 /活字印刷，把那条消息念出来。\n"
+        "\n"
+        "会先匹配原声大碟（同音也能触发：说的道理 / 大家好啊 / 我是电棍 /\n"
+        "米浴说的道理 / 今天来点大家想看的东西 / 波比是我爹 / 欧西给 / 再Q …），\n"
+        "其余按字拼电棍原声素材；英文字母和数字按电棍读法念。\n"
+        "最多 60 字；同一会话同一人 5 秒冷却；生成的是语音条（别名 /otto、/电棍）。"
+    ),
     "名片": (
         "【游戏名片 · 完整用法】\n"
         "\n"
@@ -651,6 +669,10 @@ HELP_TOPIC_ALIASES = {
     "说话": "语音",
     "tts": "语音",
     "asr": "语音",
+    "电棍": "活字印刷",
+    "otto": "活字印刷",
+    "活字": "活字印刷",
+    "鬼畜": "活字印刷",
     "绝区零": "体力",
     "zzz": "体力",
 }
@@ -699,6 +721,8 @@ MEME_RE = re.compile(r"^/梗(?:\s+(.*))?$", re.DOTALL)
 CUOTU_RE = re.compile(r"^/搓图(?:\s+(.*))?$", re.DOTALL)
 # 语音合成：/语音 [海星|暗潮] 要读的文字（必须带斜杠；/朗读、/说话 同义）
 VOICE_CMD_RE = re.compile(r"^/(?:语音|朗读|说话)(?:\s+(.*))?$", re.DOTALL)
+# 电棍活字印刷：/活字印刷 要念的文字（别名 /otto、/电棍）
+OTTO_CMD_RE = re.compile(r"^/(?:活字印刷|otto|电棍)(?:\s+(.*))?$", re.DOTALL | re.IGNORECASE)
 IMPRESSION_RE = re.compile(r"^/印象(?:\s+(.*))?$", re.DOTALL)
 USAGE_RE = re.compile(r"^/用量(?:\s+(\d{1,3}))?$", re.DOTALL)
 
@@ -4005,6 +4029,59 @@ async def do_voice(message, api, scope: str, scene_id: str, text: str) -> None:
     log.info("[语音] TTS %d 字 voice=%s：%s", len(body), voice_id, body[:30])
 
 
+async def do_otto(message, api, scope: str, scene_id: str, text: str) -> None:
+    """/活字印刷：把文字拼成电棍原声语音条。"""
+    match = OTTO_CMD_RE.match(text)
+    arg = ((match.group(1) if match else "") or "").strip()
+    if not arg:
+        quote = quoted_content(message)
+        if quote:
+            arg = _quoted_for_voice(quote)
+    if not arg:
+        await message.reply(content=otto.help_text())
+        return
+    if not otto.enabled():
+        await message.reply(content="活字印刷已关闭。")
+        return
+    if not otto.available():
+        await message.reply(content="活字印刷素材没装好，先找管理员。")
+        return
+    body = voice.clean_text(arg)
+    if not body:
+        await message.reply(content=otto.help_text())
+        return
+    limit = otto.max_chars()
+    if len(body) > limit:
+        await message.reply(
+            content=f"太长了：{len(body)} 字，电棍最多念 {limit} 字，挑短一点。"
+        )
+        return
+    hit = sensitive.filter.hit(body)
+    if hit:
+        log.info("[活字印刷] 命中敏感词，已拒绝：%s", hit)
+        await message.reply(content="这句不适合让电棍念，换一句吧。")
+        return
+    key = f"{scope}:{scene_id}:{author_openid(message)}"
+    if not otto_cooldown.allow(key):
+        await message.reply(content=f"活字印刷冷却中，{OTTO_COOLDOWN:.0f} 秒后再试。")
+        return
+    try:
+        wav = await asyncio.to_thread(otto.render, body)
+    except otto.OttoError as exc:
+        log.warning("[活字印刷] 合成失败：%s", exc)
+        await message.reply(content=f"活字印刷失败了：{exc}")
+        return
+    except Exception as exc:  # noqa: BLE001
+        log.exception("[活字印刷] 合成异常：%s", exc)
+        await message.reply(content="活字印刷出错了，稍后再试。")
+        return
+    ok = await send_voice_bytes(message, api, scope, scene_id, wav, "otto.wav")
+    if not ok:
+        await message.reply(content="活字印刷语音发送失败了，稍后再试。")
+        return
+    log.info("[活字印刷] %d 字：%s", len(body), body[:40])
+
+
 async def do_cuotu(message, api, scope: str, scene_id: str, text: str) -> None:
     """/搓图：把一句话画进角色表情的空白气泡。"""
     match = CUOTU_RE.match(text)
@@ -4335,6 +4412,10 @@ async def handle_command(message, api, scope: str, scene_id: str, content: str) 
 
     if VOICE_CMD_RE.match(text):
         await do_voice(message, api, scope, scene_id, text)
+        return True
+
+    if OTTO_CMD_RE.match(text):
+        await do_otto(message, api, scope, scene_id, text)
         return True
 
     if MEME_RE.match(text):

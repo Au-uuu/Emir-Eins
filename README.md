@@ -10,9 +10,10 @@
 | `bot.py` | 机器人主体：事件处理、指令、去重、限流 |
 | `cuotu.py` | 搓图：模板注册、文字换行/缩字号、JPEG 渲染 |
 | `voice.py` | DeepSeek 语音：TTS 合成（/语音）、ASR 转写（听语音） |
+| `otto.py` | 电棍活字印刷：文字 → 电棍原声拼接语音（/活字印刷） |
 | `zzz.py` | 绝区零实时便笺（体力/电量）查询 |
 | `stamina_store.py` | 体力查询绑定（Cookie 存 600 权限 SQLite） |
-| `assets/` | 静态素材（搓图模板、中文字体） |
+| `assets/` | 静态素材（搓图模板、中文字体、`assets/otto/` 电棍语音库） |
 | `.env` | 凭据与配置（**不要外传、不要提交仓库**） |
 | `.env.example` | 配置模板 |
 | `smoke_test.py` | 启动前自检：导入、凭据、处理器、鉴权 |
@@ -96,6 +97,7 @@
 | `/r6绑定 [平台] 昵称` | 绑定后直接 `/r6` 查自己；**重新绑定＝覆盖**，无需解绑；按会话隔离（单聊/各群分别绑） |
 | `/r6网站` | 给出 R6Tracker / stats.cc 个人主页链接（有反爬，机器人只给链接） |
 | `/语音 [海星\|暗潮] <文字>` | 让本机用 DeepSeek TTS 说一句话（语音条）；别名 `/朗读`、`/说话`；引用消息后 `/语音` 可朗读被引用内容 |
+| `/活字印刷 <文字>` | 电棍 OTTO 活字印刷：文字拼成电棍原声语音条；自动匹配原声大碟（同音可触发）；别名 `/otto`、`/电棍`；引用消息可朗读 |
 | `/查询标识` | 查询自己的 openid 与当前群 openid（不在普通帮助里，仅管理员私聊帮助可见） |
 | `/用量 [天数]` | **仅管理员**：模型调用/token/费用汇总（默认今天，最多 30 天） |
 | `/梗 [查\|来源\|学\|添加\|删]` | 全局梗库：查梗/看来源；管理员可强制重查、手写、删除 |
@@ -261,6 +263,29 @@
 - 另外：消息里带普通网页链接时，会自动带上 DeepSeek 服务端工具
   `deepseek_read_url` + `deepseek_web_search`，让模型自己读链接再回答（仅官方端点 +
   `deepseek-flash` 生效，`QQ_BOT_LINK_READ=0` 可关闭）；B 站视频链接仍走原有解析+抽帧。
+
+## 电棍活字印刷（/活字印刷）
+
+把文字拼成电棍 OTTO 的原声语音条（本地素材拼接，纯标准库 `wave`，不调模型）。
+
+- 用法：`/活字印刷 <文字>`，例 `/活字印刷 我是电棍`、`/活字印刷 今天来点大家想看的东西`
+  - 别名：`/otto`、`/电棍`；引用一条消息后只发 `/活字印刷` 会念被引用内容
+  - 同一会话同一人 5 秒冷却（`QQ_BOT_OTTO_COOLDOWN`）；最多 60 字（`QQ_BOT_OTTO_MAX_CHARS`）
+  - 生成 44.1kHz / 单声道 / 16bit WAV，作为语音条被动回复（复用 `/语音` 的富媒体上传链路）
+- 拼字规则：
+  1. **原声大碟**：先把输入按拼音匹配整句（同音即可触发），命中整段用原声素材：
+     说的道理 / 大家好啊 / 我是电棍 / 米浴说的道理 / 今天来点大家想看的东西 /
+     波比是我爹 / 欧西给 / 再Q / 走位 / 鬼叫…（33 个触发词 / 28 段素材）
+  2. 其余按字：英文字母/数字查 `dictionary.json`（电棍式读法 `a→ei`、`w→da bu liu`…），
+     汉字查 `pinyin_table.json`（单字拼音），取 `tokens/<拼音>.wav` 拼接；缺素材用 `_.wav` 静音补位
+  3. 标点/空格/emoji 忽略；`QQ_BOT_OTTO_YSDD=0` 可关闭原声大碟、全部按字拼
+- 素材：`assets/otto/`（360 个单字素材 + 28 段原声），来自
+  [`DSP-8192/HuoZiYinShua`](https://github.com/DSP-8192/HuoZiYinShua)（另参考
+  `hua-zhi-wan/otto-hzys`、`XKaguya/zhenxun_otto_hzys_plugin`），已统一转成 44.1k/单声道/16bit；
+  生成脚本 `tools/build_otto_assets.py`（只有重建素材才需要 ffmpeg + pypinyin）。
+  素材来源与删除说明见 `assets/otto/NOTICE.md`。
+- 配置：`QQ_BOT_OTTO=1`、`QQ_BOT_OTTO_MAX_CHARS=60`、`QQ_BOT_OTTO_YSDD=1`、
+  `QQ_BOT_OTTO_COOLDOWN=5`、`QQ_BOT_OTTO_ASSETS=assets/otto`
 
 ## 体力查询（绝区零）
 

@@ -100,6 +100,7 @@
 | 2026-12-13 | 新增绝区零 `/体力` 被动查询：私聊绑定米游社 Cookie，查实时电量/回满时间；Cookie 存 600 权限 SQLite，日志脱敏 | [zzz-stamina](changes/2026-12-13-zzz-stamina.md) |
 | 2026-12-15 | 接入 DeepSeek 语音：`/语音` TTS 语音条、收到语音自动 ASR 转写、私聊语音回语音；顺带接入服务端读链接工具（deepseek_read_url） | [deepseek-voice-and-link](changes/2026-12-15-deepseek-voice-and-link.md) |
 | 2026-12-15 | 1214 提速后的读图/思考优化：GIF 抽帧 3→5 帧并去重、视觉描述预算按帧数放宽（不再被 400 字截断）、被动聊天思考默认改 max | [gif-and-reasoning-tuning](changes/2026-12-15-gif-and-reasoning-tuning.md) |
+| 2026-12-15 | 新增 `/活字印刷`（别名 `/otto`、`/电棍`）：文字拼成电棍 OTTO 原声语音条，支持原声大碟拼音同音触发、引用消息朗读 | [otto-hzys](changes/2026-12-15-otto-hzys.md) |
 
 ## 约定
 
