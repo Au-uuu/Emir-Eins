@@ -319,6 +319,8 @@ async def main() -> int:
         bot.sensitive.filter.hit = orig_hit
 
     print("[7] 人格链路：读链接工具参数")
+    links = bot._message_links("看看https://a.com/x怎么样，还有 https://b.com/y。")
+    check("链接抽取不吃中文", links == ["https://a.com/x", "https://b.com/y"], links)
     captured = {}
 
     async def fake_retry(prompt, key, history, text, *args, **kwargs):
@@ -425,7 +427,74 @@ async def main() -> int:
         bot.persona_reply = orig_persona
         bot.group_ctx.remember = orig_remember
 
-    print("[9] 帮助接线")
+    print("[9] 私聊收到语音时，人格回复自动走语音（失败退回文字）")
+    orig_gen = bot.persona.generate
+    orig_avail2 = bot.persona.available
+    orig_append = bot.append_chat
+    orig_chat = bot.chat
+    orig_dmin = bot.CHAT_DELAY_MIN
+    orig_dmax = bot.CHAT_DELAY_MAX
+    orig_split = bot.CHAT_SPLIT
+    orig_cool = bot.chat_cooldown
+    orig_tts2 = bot.voice.tts
+    try:
+        async def fake_gen(history, text, scope="", **kwargs):
+            return "好的呀"
+
+        async def noop_append(scope, user_text, reply_text):
+            return None
+
+        class FakeChat:
+            async def history(self, scope):
+                return []
+
+            async def summary(self, scope):
+                return ""
+
+        bot.persona.generate = fake_gen
+        bot.persona.available = lambda: True
+        bot.append_chat = noop_append
+        bot.chat = FakeChat()
+        bot.CHAT_DELAY_MIN = 0.0
+        bot.CHAT_DELAY_MAX = 0.0
+        bot.CHAT_SPLIT = False
+        bot.chat_cooldown = bot.Cooldown(0)
+        bot._file_info_cache.clear()
+        bot.voice.tts = lambda text, voice_id=None: fresh_wav()
+        up2 = FakeUploader()
+        api2 = types.SimpleNamespace(_qqbot_uploader=up2)
+        vm = FakeMessage("语音输入", msg_id="persona-voice-1", user="U9")
+        await bot.persona_reply(vm, "c2c:U9", "语音输入", voice_input=True, api=api2)
+        media = [r for r in vm.raw_replies if r.get("msg_type") == 7]
+        texts = [r for r in vm.replies if r]
+        check("语音回复发语音条", bool(media) and not texts, (media, texts))
+        check("语音回复走 c2c 上传", up2.calls and up2.calls[-1][:2] == ("c2c_voice", "U9"), up2.calls)
+
+        async def long_gen(history, text, scope="", **kwargs):
+            return "啊" * 60  # 超过本用例 max_chars=50
+
+        bot.persona.generate = long_gen
+        vm2 = FakeMessage("再来", msg_id="persona-voice-2", user="U9")
+        await bot.persona_reply(vm2, "c2c:U9", "再来", voice_input=True, api=api2)
+        check("太长退回文字", any(r for r in vm2.replies if r), vm2.replies)
+
+        bot.persona.generate = fake_gen
+        bot.voice.tts = lambda text, voice_id=None: (_ for _ in ()).throw(voice.VoiceError("x"))
+        vm3 = FakeMessage("再试", msg_id="persona-voice-3", user="U9")
+        await bot.persona_reply(vm3, "c2c:U9", "再试", voice_input=True, api=api2)
+        check("TTS 失败退回文字", any(r for r in vm3.replies if r), vm3.replies)
+    finally:
+        bot.persona.generate = orig_gen
+        bot.persona.available = orig_avail2
+        bot.append_chat = orig_append
+        bot.chat = orig_chat
+        bot.CHAT_DELAY_MIN = orig_dmin
+        bot.CHAT_DELAY_MAX = orig_dmax
+        bot.CHAT_SPLIT = orig_split
+        bot.chat_cooldown = orig_cool
+        bot.voice.tts = orig_tts2
+
+    print("[10] 帮助接线")
     check("主帮助含语音", "【语音】" in bot.HELP_TEXT and "/语音" in bot.HELP_TEXT)
     check("主题帮助 /help 语音", "语音" in bot.help_topic("语音") and "/语音" in bot.help_topic("语音"))
     check("别名 /help 朗读", bot.help_topic("朗读") == bot.help_topic("语音"))

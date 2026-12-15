@@ -3203,14 +3203,17 @@ async def append_chat(scope: str, user_text: str, reply_text: str | None) -> Non
     await maybe_summarize(scope)
 
 
-_GENERIC_URL_RE = re.compile(r"https?://[^\s<>\"'）)】]+", re.IGNORECASE)
+# 只吃 URL 合法 ASCII 字符：中文紧跟链接（“看看https://a.com/x怎么样”）时不会把「怎么样」吃进去
+_GENERIC_URL_RE = re.compile(
+    r"https?://[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%]+", re.IGNORECASE
+)
 
 
 def _message_links(text: str) -> list[str]:
     """从一段话里抠出 http(s) 链接（去掉句尾标点）。"""
     out = []
     for raw in _GENERIC_URL_RE.findall(text or ""):
-        url = raw.rstrip(".,;:!?，。；：！？")
+        url = raw.rstrip(".,;:!?")
         if url:
             out.append(url)
     return out
