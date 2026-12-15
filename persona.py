@@ -391,12 +391,22 @@ async def describe(
 
     返回描述文本；失败返回 None（调用方回退到单次视觉调用或纯文本）。
     describe 用视觉链路（vl_key/vl_url/vl_model），与角色扮演无关。
+
+    描述要覆盖每一帧（GIF 5 帧 / 视频最多 30 帧），不能套用聊天回复的
+    400 字 / 512 token 上限——以前会把后几帧的描述直接截掉。按帧数放宽预算。
     """
     if not images and not video_url:
         return None
     key = vl_key()
     if not key:
         return None
+    n = len(images)
+    if video_url and not n:
+        char_budget, token_budget = 1200, 1000
+    else:
+        frames = max(1, n)
+        char_budget = min(2400, 600 + 160 * frames)
+        token_budget = min(1600, 500 + 120 * frames)
     return await _request_with_retry(
         DESCRIBE_PROMPT,
         key,
@@ -406,6 +416,8 @@ async def describe(
         video_url,
         session,
         kind="vision",
+        max_chars=char_budget,
+        token_budget=token_budget,
     )
 
 
@@ -477,6 +489,8 @@ def _request_sync(
     kind: str = "text",
     reasoning: str | None = None,
     server_tools: bool = False,
+    max_chars: int | None = None,
+    token_budget: int | None = None,
 ) -> str | None:
     has_media = bool(images) or bool(video_url)
     messages = [{"role": "system", "content": prompt}]
@@ -489,7 +503,7 @@ def _request_sync(
         "model": vl_model() if has_media else text_model(),
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": max_tokens(),
+        "max_tokens": token_budget or max_tokens(),
     }
     # 思考模式：视觉沿用 VL 开关；文本默认 disabled（聊天优先速度）。
     # 本次调用显式传了 reasoning 时，临时开启思考并带上强度；留空/厂商不认时不带字段。
@@ -586,8 +600,9 @@ def _request_sync(
             "[模型] 回复为空：推理已用 %s tokens，可能 max_tokens=%s 太小",
             reasoning, payload.get("max_tokens"),
         )
-    if len(reply) > MAX_REPLY_CHARS:
-        reply = reply[:MAX_REPLY_CHARS].rstrip() + "…"
+    char_limit = max_chars or MAX_REPLY_CHARS
+    if len(reply) > char_limit:
+        reply = reply[:char_limit].rstrip() + "…"
     return reply or None
 
 

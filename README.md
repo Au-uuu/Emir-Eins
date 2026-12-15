@@ -407,10 +407,10 @@ https://t.bilibili.com/{opus_id}
 ### 活人感（延迟 / 分条）
 
 - 人格回复前会随机等 0.3~1.0 秒（`QQ_BOT_CHAT_DELAY_MIN/MAX`），模拟“看完再打字”；
-- 文本思考模式：**被动回复（@/单聊）用 `high`，目标 15 秒内**；主动接话用 `max`，
-  可以多花几秒想话题（`QQ_BOT_PASSIVE_REASONING` / `QQ_BOT_PROACTIVE_REASONING`）。
-  实测直接 API：high 1~10 秒，max 主动接话 1~3 秒；`QQ_BOT_CHAT_TIMEOUT=25` 作为硬上限。
-  `/` 指令不经过模型，速度不变。
+- 文本思考模式：**被动回复（@/单聊）和主动接话默认都用 `max`**
+  （`QQ_BOT_PASSIVE_REASONING` / `QQ_BOT_PROACTIVE_REASONING` 可覆盖）。
+  1214 实测：low ≈1.0s、high ≈1.0~1.2s、max ≈1.15~1.4s，max 只慢约 0.2s，
+  所以被动也拉满；`QQ_BOT_CHAT_TIMEOUT=25` 作为硬上限。`/` 指令不经过模型，速度不变。
 - 超过 `QQ_BOT_CHAT_SPLIT_CHARS`（默认 80 字）的回复会拆成最多
   `QQ_BOT_CHAT_SPLIT_MAX`（默认 2）条短消息发送，条间再停 0.35~0.9 秒；
   `QQ_BOT_CHAT_SPLIT=0` 关闭（默认关，线上已开）。
@@ -472,7 +472,10 @@ QQ_BOT_RANDOM_REPLY_COOLDOWN=300  # 同群两次随机接话至少隔 5 分钟
 线上文本和视觉都走 **DeepSeek 官方 `deepseek-flash`**（`api.deepseek.com`），两阶段看图：
 视觉先做客观描述，再由人设链路回复。角色卡、历史、限流、敏感词过滤与纯文本一致。
 
-- 一次最多传 3 张消息图片，单张 ≤8MB；**单发一张 GIF 时会抽首/中/尾 3 帧**。
+- 一次最多传 3 张消息图片，单张 ≤8MB；**单发一张 GIF 时会按时间均匀抽 5 帧**
+  （`QQ_BOT_GIF_FRAMES` 2~8 可调；完全相同的重复帧自动去重），多图混发时 GIF 仍只看首帧。
+- 两阶段看图的「客观描述」按帧数放宽预算（5 帧约 1400 字 / 1100 token，最多 2400 字 / 1600 token），
+  不再被聊天回复的 400 字 / 512 token 上限截掉后几帧；最终人设回复仍由 max 思考生成。
 - **视频默认抽帧**：下载视频后每 **10 秒**抽一帧；短视频至少 **9 帧**，最多 30 帧，
   再把帧当图片交给视觉模型（DS 不吃 `video_url`）。长视频超过帧数上限时自动放宽间隔。
 - 视频抽帧配置：`QQ_BOT_VIDEO_MODE=frames|url|off`、

@@ -601,21 +601,21 @@ async def main() -> int:
         ImgMessage("", [make_att(ct="image/gif")]), gif_meta
     )
     check(
-        "单发动图抽 3 帧（PNG）",
-        len(imgs) == 3
+        "单发 4 帧动图全取（不超过新的 5 帧上限，PNG）",
+        len(imgs) == 4
         and all(m == "image/png" and d[:4] == b"\x89PNG" for m, d in imgs),
         f"n={len(imgs)}",
     )
-    check("抽的是首/中/尾不同帧", len({d for _, d in imgs}) == 3)
+    check("抽的是 4 张不同帧", len({d for _, d in imgs}) == 4)
     check(
         "GIF 抽帧回填 meta",
-        gif_meta.get("gif") is True and gif_meta.get("gif_frames") == 3,
+        gif_meta.get("gif") is True and gif_meta.get("gif_frames") == 4,
         str(gif_meta),
     )
     gif_note = bot.vision_media_note(gif_meta)
     check(
         "GIF 媒体说明点明是一个动图、不是多张独立图",
-        "GIF" in gif_note and "不是 3 张独立图片" in gif_note,
+        "GIF" in gif_note and "不是 4 张独立图片" in gif_note,
         gif_note,
     )
     check(

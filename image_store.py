@@ -357,6 +357,9 @@ def sample_frames_png(data: bytes, count: int) -> list[bytes]:
     给看图功能用：动图只看第一帧会丢「梗在后面」的内容，抽首/中/尾几帧
     让模型能推断动作。帧数不足 count 就取全部；静止图（单帧）返回空列表，
     任何失败也返回空列表，调用方自行退回 first_frame_png。
+
+    2026-12-15：默认抽帧数 3 → 5（V4.1-Flash-1214 多图更快），同时去掉
+    画面完全相同的重复帧（很多表情包用「停几帧」凑时长，不去重会白喂几张一样的）。
     """
     try:
         import io
@@ -372,10 +375,16 @@ def sample_frames_png(data: bytes, count: int) -> list[bytes]:
                 return []
             if count <= 1:
                 idxs = [0]
+            elif n <= count:
+                idxs = list(range(n))
             else:
-                # 首/中/尾均匀取样；去重应对帧数少于 count 的短动图
-                idxs = sorted({round(i * (n - 1) / (count - 1)) for i in range(count)})
+                # 首/尾必取、中间均匀取样；用半进位取整，分布更对称（如 7 帧取 5 帧 -> 0/2/3/5/6）
+                idxs = sorted({
+                    (i * (n - 1) + (count - 1) // 2) // (count - 1)
+                    for i in range(count)
+                })
             out: list[bytes] = []
+            seen: set[bytes] = set()
             for i in idxs:
                 im.seek(i)
                 has_alpha = im.mode in ("RGBA", "LA") or (
@@ -384,7 +393,11 @@ def sample_frames_png(data: bytes, count: int) -> list[bytes]:
                 frame = im.convert("RGBA" if has_alpha else "RGB")
                 buf = io.BytesIO()
                 frame.save(buf, format="PNG", optimize=True)
-                out.append(buf.getvalue())
+                png = buf.getvalue()
+                if png in seen:  # 画面没变的帧不重复喂
+                    continue
+                seen.add(png)
+                out.append(png)
             return out
     except Exception:  # noqa: BLE001
         return []

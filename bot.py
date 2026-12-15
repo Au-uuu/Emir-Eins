@@ -112,11 +112,12 @@ CHAT_SPLIT = (os.getenv("QQ_BOT_CHAT_SPLIT", "0") or "0").strip().lower() in (
 CHAT_SPLIT_CHARS = max(30, int(os.getenv("QQ_BOT_CHAT_SPLIT_CHARS", "80") or 80))
 CHAT_SPLIT_MAX = max(2, min(4, int(os.getenv("QQ_BOT_CHAT_SPLIT_MAX", "2") or 2)))
 
-# 思考强度：被动聊天优先 15 秒内；主动接话可以慢一点，用 max 多想一会儿。
-PASSIVE_REASONING = (os.getenv("QQ_BOT_PASSIVE_REASONING", "high") or "high").lower()
+# 思考强度：1214 后 max 也只比 high 慢约 0.2s（实测 1.0s vs 1.2~1.4s），
+# 被动聊天也拉满 max；想省时间仍可用 QQ_BOT_PASSIVE_REASONING=high/low 覆盖。
+PASSIVE_REASONING = (os.getenv("QQ_BOT_PASSIVE_REASONING", "max") or "max").lower()
 PROACTIVE_REASONING = (os.getenv("QQ_BOT_PROACTIVE_REASONING", "max") or "max").lower()
 if PASSIVE_REASONING not in ("low", "high", "max"):
-    PASSIVE_REASONING = "high"
+    PASSIVE_REASONING = "max"
 if PROACTIVE_REASONING not in ("low", "high", "max"):
     PROACTIVE_REASONING = "max"
 
@@ -159,14 +160,20 @@ IMAGE_ONLY_PLACEHOLDER = "（发了一张图片）"
 # 超出直接跳过（DashScope 对 base64 图片有体积上限，别顶线）。
 VISION_MAX_IMAGES = 3
 VISION_MAX_IMAGE_BYTES = 8 * 1024 * 1024
-# 单发一张 GIF 时抽几帧给模型（首/中/尾），动图的梗常在后面，只看第一帧会漏
-VISION_GIF_FRAMES = 3
+# 单发一张 GIF 时抽几帧给模型（默认 5，可用 QQ_BOT_GIF_FRAMES 在 2~8 间调）。
+# 1214 对多图请求更快，从原来的 3 帧（首/中/尾）提到 5 帧，中间的转折动作更不容易漏。
+try:
+    VISION_GIF_FRAMES = max(
+        2, min(8, int(os.getenv("QQ_BOT_GIF_FRAMES", "5") or 5))
+    )
+except ValueError:
+    VISION_GIF_FRAMES = 5
 
 # 媒体说明：抽帧后喂给模型的是多张 PNG，必须显式告诉它这些不是独立图片。
 # 不写的话模型会当成「用户连发三张图」，回复就会变成逐张点评，很不自然。
 GIF_MEDIA_NOTE = (
     "【媒体说明】这条消息是**一个 GIF 动图**，前面 {n} 张图是同一段动图按时间顺序"
-    "抽出的帧（开头/中间/结尾），不是 {n} 张独立图片。请把它们连起来理解成一个"
+    "均匀抽出的帧（包含开头和结尾），不是 {n} 张独立图片。请把它们连起来理解成一个"
     "连续的动作或表情变化；回复时像看完整段动图那样自然反应，不要逐帧报流水账。"
 )
 GIF_ONE_FRAME_NOTE = (
