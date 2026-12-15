@@ -25,6 +25,7 @@ UPLOAD_TIMEOUT = aiohttp.ClientTimeout(total=120, connect=10)
 PUT_TIMEOUT = aiohttp.ClientTimeout(total=300, connect=15)
 
 FILE_TYPE_IMAGE = 1
+FILE_TYPE_VOICE = 3
 MD5_10M_BYTES = 10002432
 
 
@@ -41,9 +42,14 @@ def _md5_10m(data: bytes) -> str:
 # gif 是否被平台接受并不稳定（文档说支持、接口可能报 850019），
 # 所以这里放行 gif，由调用方在失败时降级成 PNG 首帧重试。
 SENDABLE_EXT = (".png", ".jpg", ".jpeg", ".gif")
+# 语音富媒体（file_type=3）：文档写明支持 silk/mp3/wav/ogg；
+# 实测 DeepSeek TTS 的 24kHz 单声道 WAV 可以直接预上传换 file_info。
+VOICE_EXT = (".silk", ".mp3", ".wav", ".ogg")
 
 
-def _ensure_sendable(file_path: str, file_name: str) -> None:
+def _ensure_sendable(
+    file_path: str, file_name: str, file_type: int = FILE_TYPE_IMAGE
+) -> None:
     """
     发送前校验格式，给出明确报错。
 
@@ -51,12 +57,20 @@ def _ensure_sendable(file_path: str, file_name: str) -> None:
     定位不到根因，所以这里提前拦下明显发不出去的格式。
     """
     ext = os.path.splitext(file_name)[1].lower()
-    if ext in SENDABLE_EXT:
-        return
-    raise UploadError(
-        f"图片格式 {ext or '(无扩展名)'} 无法发送，QQ 目前只支持 png/jpg/gif。"
-        "请重新用「添加」入库，入库时会自动转成 PNG。"
-    )
+    if file_type == FILE_TYPE_VOICE:
+        if ext in VOICE_EXT:
+            return
+        raise UploadError(
+            f"语音格式 {ext or '(无扩展名)'} 无法发送，QQ 语音支持 silk/mp3/wav/ogg。"
+        )
+    if file_type == FILE_TYPE_IMAGE:
+        if ext in SENDABLE_EXT:
+            return
+        raise UploadError(
+            f"图片格式 {ext or '(无扩展名)'} 无法发送，QQ 目前只支持 png/jpg/gif。"
+            "请重新用「添加」入库，入库时会自动转成 PNG。"
+        )
+    return
 
 
 class MediaUploader:
@@ -91,26 +105,59 @@ class MediaUploader:
             file_name=file_name,
         )
 
+    async def upload_group_voice(
+        self, group_openid: str, file_path: str, file_name: str | None = None
+    ) -> str:
+        """上传本地语音到群聊（file_type=3），返回 file_info 字符串。"""
+        return await self._upload(
+            path_prefix=f"/v2/groups/{group_openid}",
+            file_path=file_path,
+            file_name=file_name,
+            file_type=FILE_TYPE_VOICE,
+        )
+
+    async def upload_c2c_voice(
+        self, openid: str, file_path: str, file_name: str | None = None
+    ) -> str:
+        """上传本地语音到单聊（file_type=3），返回 file_info 字符串。"""
+        return await self._upload(
+            path_prefix=f"/v2/users/{openid}",
+            file_path=file_path,
+            file_name=file_name,
+            file_type=FILE_TYPE_VOICE,
+        )
+
     # ---------------- 内部实现 ----------------
 
     async def _upload(
-        self, path_prefix: str, file_path: str, file_name: str | None
+        self,
+        path_prefix: str,
+        file_path: str,
+        file_name: str | None,
+        file_type: int = FILE_TYPE_IMAGE,
     ) -> str:
         if not os.path.isfile(file_path):
             raise UploadError(f"文件不存在: {file_path}")
 
         file_name = file_name or os.path.basename(file_path)
-        _ensure_sendable(file_path, file_name)
+        _ensure_sendable(file_path, file_name, file_type)
 
         with open(file_path, "rb") as fh:
             data = fh.read()
 
         file_size = len(data)
 
-        log.info("开始上传图片 %s（%d 字节）", file_name, file_size)
+        log.info(
+            "开始上传富媒体 %s（%d 字节，file_type=%d）",
+            file_name,
+            file_size,
+            file_type,
+        )
 
         # 1. 预上传
-        prepare = await self._prepare(path_prefix, data, file_name, file_size)
+        prepare = await self._prepare(
+            path_prefix, data, file_name, file_size, file_type
+        )
         upload_id = prepare.get("upload_id")
         parts = prepare.get("parts") or []
         if not upload_id or not parts:
@@ -140,15 +187,22 @@ class MediaUploader:
         await asyncio.gather(*(handle_part(p) for p in parts))
 
         # 4. 合并，拿 file_info
-        file_info = await self._finish(path_prefix, upload_id, file_name)
+        file_info = await self._finish(
+            path_prefix, upload_id, file_name, file_type
+        )
         log.info("上传完成 file_info=%s", str(file_info)[:24])
         return file_info
 
     async def _prepare(
-        self, path_prefix: str, data: bytes, file_name: str, file_size: int
+        self,
+        path_prefix: str,
+        data: bytes,
+        file_name: str,
+        file_size: int,
+        file_type: int = FILE_TYPE_IMAGE,
     ) -> dict:
         payload = {
-            "file_type": FILE_TYPE_IMAGE,
+            "file_type": file_type,
             "file_size": str(file_size),
             "file_name": file_name,
             "md5": hashlib.md5(data).hexdigest(),
@@ -229,9 +283,15 @@ class MediaUploader:
         except Exception as exc:  # noqa: BLE001
             raise UploadError(f"分片 {index} 确认失败: {exc}") from exc
 
-    async def _finish(self, path_prefix: str, upload_id: str, file_name: str) -> str:
+    async def _finish(
+        self,
+        path_prefix: str,
+        upload_id: str,
+        file_name: str,
+        file_type: int = FILE_TYPE_IMAGE,
+    ) -> str:
         payload = {
-            "file_type": FILE_TYPE_IMAGE,
+            "file_type": file_type,
             "srv_send_msg": False,  # 仅换 file_info，发送走被动回复不占主动频次
             "file_name": file_name,
             "upload_id": upload_id,

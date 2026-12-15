@@ -98,6 +98,7 @@
 | 2026-11-21 | 明日方舟公告推送切到 B 站官方图文动态（活动/复刻/123罗德岛），B 站独立去重命名空间；终末地仍走官网 | [bili-dynamic-push](changes/2026-11-21-bili-dynamic-push.md) |
 | 2026-11-29 | 思考强度分层：被动回复 `high`（15s 目标），随机接话 `max`；主动上下文 24 条、温度 0.9，补“话题收尾/不重复”提示；超时 25s | [reasoning-split](changes/2026-11-29-reasoning-split.md) |
 | 2026-12-13 | 新增绝区零 `/体力` 被动查询：私聊绑定米游社 Cookie，查实时电量/回满时间；Cookie 存 600 权限 SQLite，日志脱敏 | [zzz-stamina](changes/2026-12-13-zzz-stamina.md) |
+| 2026-12-15 | 接入 DeepSeek 语音：`/语音` TTS 语音条、收到语音自动 ASR 转写、私聊语音回语音；顺带接入服务端读链接工具（deepseek_read_url） | [deepseek-voice-and-link](changes/2026-12-15-deepseek-voice-and-link.md) |
 
 ## 约定
 

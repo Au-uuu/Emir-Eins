@@ -148,6 +148,21 @@ def describe_mode() -> bool:
     return (_env("QQ_BOT_VL_DESCRIBE") or "").lower() in _TRUTHY
 
 
+def link_read_enabled() -> bool:
+    """
+    是否允许用 DeepSeek 服务端内置工具（读链接 / 联网）。
+
+    这是 DeepSeek 官方 API 的扩展工具（tools 里声明 deepseek_read_url /
+    deepseek_web_search，抓取和搜索在服务端完成），其它厂商/端点不认，
+    所以只在「DeepSeek 官方端点 + deepseek-flash」时启用。
+    """
+    if (_env("QQ_BOT_LINK_READ") or "1").lower() in _VL_OFF | {"no"}:
+        return False
+    return "api.deepseek.com" in text_url() and text_model().startswith(
+        "deepseek-flash"
+    )
+
+
 # 两阶段 / KB 兜底里给视觉模型用的「客观描述」提示词：只描述、不代入人设。
 # 这条描述会拿去**检索知识库**，所以要求按外貌要素逐项写准——避免「蓝色头发的少女」
 # 这种放到谁身上都行的宽泛描述（那样会同时命中一堆蓝发角色，等于没检索）。
@@ -320,10 +335,12 @@ async def generate(
     session: str = "",
     temperature: float = 0.8,
     reasoning: str | None = None,
+    read_links: bool = False,
 ) -> str | None:
     """生成一句回复。失败（网络/超时/内容安全拦截）一律返回 None，由调用方静默。
 
     reasoning: 本次调用的思考强度（low/high/max）；None 用环境配置或厂商默认。
+    read_links: 消息里有链接时，带 DeepSeek 服务端工具让它自己读链接再回答。
     """
     text = (text or "").strip()
     if not text:
@@ -335,6 +352,7 @@ async def generate(
     return await _request_with_retry(
         prompt, key, history, text, None, None, session,
         temperature=temperature, kind="text", reasoning=reasoning,
+        server_tools=bool(read_links and link_read_enabled()),
     )
 
 
@@ -458,6 +476,7 @@ def _request_sync(
     temperature: float = 0.8,
     kind: str = "text",
     reasoning: str | None = None,
+    server_tools: bool = False,
 ) -> str | None:
     has_media = bool(images) or bool(video_url)
     messages = [{"role": "system", "content": prompt}]
@@ -487,6 +506,14 @@ def _request_sync(
         ).lower()
         if effort in ("low", "high", "max"):
             payload["reasoning_effort"] = effort
+    if server_tools and not has_media:
+        # DeepSeek 服务端内置工具（Chat Completions 扩展字段）：
+        # 两个一起声明；只声明 read_url 时实测模型不一定会去读，两者都带才会稳定触发。
+        # 搜索/读链接在服务端完成，客户端只收最终正文。
+        payload["tools"] = [
+            {"type": "deepseek_web_search", "name": "deepseek_web_search"},
+            {"type": "deepseek_read_url", "name": "deepseek_read_url"},
+        ]
     url = vl_url() if has_media else text_url()
     req_timeout = vl_timeout(bool(video_url)) if has_media else timeout()
     headers = {
@@ -532,8 +559,9 @@ def _request_sync(
         except Exception as exc:  # noqa: BLE001
             log.warning("[用量] 记录异常：%s", exc)
         # 一行成本/用量，方便观察 OpenCode Go 的峰谷价与实际消耗
+        tool_use = usage.get("server_tool_use") or {}
         log.info(
-            "[模型] %s in=%s out=%s cache=%s reasoning=%s cost=%s elapsed=%.1fs",
+            "[模型] %s in=%s out=%s cache=%s reasoning=%s cost=%s elapsed=%.1fs%s",
             payload.get("model"),
             usage.get("prompt_tokens"),
             usage.get("completion_tokens"),
@@ -541,6 +569,13 @@ def _request_sync(
             reasoning,
             oc.get("list_cost", "-"),
             elapsed,
+            (
+                f" tools(search={tool_use.get('tool_search', 0)},"
+                f"fetch={tool_use.get('tool_fetch', 0)},"
+                f"image={tool_use.get('tool_image_search', 0)})"
+            )
+            if tool_use
+            else "",
         )
     if not choices:
         log.warning("模型返回里没有 choices：%s", str(data)[:200])

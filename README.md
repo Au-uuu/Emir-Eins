@@ -9,6 +9,7 @@
 |---|---|
 | `bot.py` | 机器人主体：事件处理、指令、去重、限流 |
 | `cuotu.py` | 搓图：模板注册、文字换行/缩字号、JPEG 渲染 |
+| `voice.py` | DeepSeek 语音：TTS 合成（/语音）、ASR 转写（听语音） |
 | `zzz.py` | 绝区零实时便笺（体力/电量）查询 |
 | `stamina_store.py` | 体力查询绑定（Cookie 存 600 权限 SQLite） |
 | `assets/` | 静态素材（搓图模板、中文字体） |
@@ -94,6 +95,7 @@
 | `/r6 [平台] 昵称`（`/彩六`） | 彩虹六号战绩卡（段位/RP/时长/近几季/常用干员）；平台 pc/ps/xbox 默认 pc；同一玩家 5 分钟内走缓存 |
 | `/r6绑定 [平台] 昵称` | 绑定后直接 `/r6` 查自己；**重新绑定＝覆盖**，无需解绑；按会话隔离（单聊/各群分别绑） |
 | `/r6网站` | 给出 R6Tracker / stats.cc 个人主页链接（有反爬，机器人只给链接） |
+| `/语音 [海星\|暗潮] <文字>` | 让本机用 DeepSeek TTS 说一句话（语音条）；别名 `/朗读`、`/说话`；引用消息后 `/语音` 可朗读被引用内容 |
 | `/查询标识` | 查询自己的 openid 与当前群 openid（不在普通帮助里，仅管理员私聊帮助可见） |
 | `/用量 [天数]` | **仅管理员**：模型调用/token/费用汇总（默认今天，最多 30 天） |
 | `/梗 [查\|来源\|学\|添加\|删]` | 全局梗库：查梗/看来源；管理员可强制重查、手写、删除 |
@@ -238,6 +240,27 @@
 来自 MIT 项目 [`anyliew/meme_emoji`](https://github.com/anyliew/meme_emoji) 和
 梗鲸档案馆 #280 的空白底图；字体为 `assets/fonts/NotoSansSC-Bold.ttf`
 （SIL Open Font License）。
+
+## 语音（/语音 + 听语音）
+
+基于 DeepSeek 语音工具接口（`/v1/tools/tts`、`/v1/tools/asr`，与文本共用 `QQ_BOT_TEXT_KEY`）：
+
+- 说：`/语音 [海星|暗潮] <文字>`，例 `/语音 早上好呀`、`/语音 暗潮 该起床了`
+  - 音色：`stella`（海星，女声，默认）/ `tide`（暗潮，男声）
+  - 别名：`/朗读`、`/说话`；引用一条消息后只发 `/语音` 会朗读被引用内容
+  - 单条最多 150 字（`QQ_BOT_TTS_MAX_CHARS`）；同一会话同一人 5 秒冷却
+  - TTS 返回的 24kHz WAV 会先回填 RIFF 长度，再走富媒体分片上传（`file_type=3`）发出语音条
+- 听：单聊直接发语音、群里 `@我` 发语音
+  - 下载平台转好的 `voice_wav_url` → DeepSeek ASR 转文字 → 正常走指令/人格链路
+  - ASR 失败或没配时退回 QQ 的 `asr_refer_text`；都拿不到才回「语音没听清」
+  - 私聊里收到语音时，人格回复也尽量用语音回（`QQ_BOT_VOICE_REPLY=1`，太长/失败自动退回文字）
+  - 群全量模式下没 @ 的语音只在群聊上下文里记 `[语音]` 占位，不转写、不回复
+- 配置：`QQ_BOT_VOICE=1` 总开关、`QQ_BOT_VOICE_REPLY=1`、`QQ_BOT_TTS_VOICE=stella`、
+  `QQ_BOT_TTS_MAX_CHARS=150`、`QQ_BOT_VOICE_TIMEOUT=60`、`QQ_BOT_VOICE_COOLDOWN=5`
+  （默认都开、复用文本 Key，线上无需额外配置）
+- 另外：消息里带普通网页链接时，会自动带上 DeepSeek 服务端工具
+  `deepseek_read_url` + `deepseek_web_search`，让模型自己读链接再回答（仅官方端点 +
+  `deepseek-flash` 生效，`QQ_BOT_LINK_READ=0` 可关闭）；B 站视频链接仍走原有解析+抽帧。
 
 ## 体力查询（绝区零）
 

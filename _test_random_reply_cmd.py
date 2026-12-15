@@ -22,6 +22,8 @@ os.environ["QQ_BOT_CHAT_DELAY_MAX"] = "0"
 os.environ["QQ_BOT_CHAT_SPLIT"] = "0"
 os.environ["QQ_BOT_RANDOM_REPLY"] = "0.03"
 os.environ["QQ_BOT_RANDOM_REPLY_COOLDOWN"] = "0"
+# 本用例只喂一条消息就验证掷骰子；把「回复欲望」最小条数降到 1（默认 3）
+os.environ["QQ_BOT_RANDOM_REPLY_MIN_MESSAGES"] = "1"
 os.environ["QQ_BOT_WEBSEARCH"] = "0"
 os.environ["QQ_BOT_VL_MODEL"] = "off"
 os.environ["QQ_BOT_KB_DIR"] = os.path.join(TMP, "kb")

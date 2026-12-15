@@ -51,6 +51,7 @@ import tagger
 import usage_report
 import usage_store
 import video_frames
+import voice
 import watchdog
 import websearch
 import zzz
@@ -66,7 +67,12 @@ from push_store import PushStore
 from r6_bind import R6BindStore
 from raw_events import get_raw, install as install_raw_events
 from stamina_store import StaminaStore
-from uploader import MediaUploader, UploadError
+from uploader import (
+    FILE_TYPE_IMAGE,
+    FILE_TYPE_VOICE,
+    MediaUploader,
+    UploadError,
+)
 
 load_dotenv()
 
@@ -87,6 +93,9 @@ IMAGE_COOLDOWN = float(os.getenv("QQ_BOT_IMAGE_COOLDOWN", "3"))
 
 # 搓图限流：同一会话同一人两次出图的最小间隔（秒）
 CUOTU_COOLDOWN = max(0.0, float(os.getenv("QQ_BOT_CUOTU_COOLDOWN", "3") or 0))
+
+# 语音限流：同一会话同一人两次 /语音 的最小间隔（秒）
+VOICE_COOLDOWN = max(0.0, float(os.getenv("QQ_BOT_VOICE_COOLDOWN", "5") or 0))
 
 # 人格聊天：同一会话的最小回复间隔（秒），防止连点烧 token；0 = 不限流
 CHAT_COOLDOWN = float(os.getenv("QQ_BOT_CHAT_COOLDOWN", "5") or 0)
@@ -289,6 +298,7 @@ class Cooldown:
 dedup = DedupCache()
 cooldown = Cooldown(GROUP_REPLY_COOLDOWN)
 cuotu_cooldown = Cooldown(CUOTU_COOLDOWN)
+voice_cooldown = Cooldown(VOICE_COOLDOWN)
 stamina_cooldown = Cooldown(10)
 
 # 被动回复 msg_seq 计数：QQ 按「msg_id + msg_seq」去重，而 SDK 的 reply() 永远发
@@ -387,8 +397,11 @@ _FILE_INFO_MAX = 512  # 上限保护：每会话每文件一条，别让缓存�
 _file_info_cache: dict[tuple[str, str], tuple[float, str]] = {}
 
 
-def _file_info_key(scope: str, scene_id: str, data: bytes) -> tuple[str, str]:
-    return (f"{scope}:{scene_id}", hashlib.sha256(data).hexdigest())
+def _file_info_key(
+    scope: str, scene_id: str, data: bytes, kind: str = "image"
+) -> tuple[str, str]:
+    # 同一段字节按不同 file_type 上传会得到不同的 file_info，所以键里带 kind
+    return (f"{kind}:{scope}:{scene_id}", hashlib.sha256(data).hexdigest())
 
 
 def _file_info_get(key: tuple[str, str]) -> str | None:
@@ -431,6 +444,8 @@ HELP_TEXT = (
     "【闲聊】不输指令直接说话就能聊：单聊直接说，群里要 @ 我\n"
     "　　　看图：单聊直接发图，群里 @ 我发图，能看懂图说话（动图看前中后三帧）\n"
     "　　　看视频：发 B 站链接并 @ 我，会取标题并按时间抽帧看画面（稍慢）\n"
+    "　　　看链接：发普通网页链接并 @ 我，会自己点进去看完再说话\n"
+    "　　　听语音：直接发语音（群里 @ 我发），会用语音识别听完再回\n"
     "　　　闲聊发的图片只用来回复，不会被收藏进图库\n"
     "\n"
     "【记忆】/叫我 名字　让本机记住你的称呼\n"
@@ -438,6 +453,7 @@ HELP_TEXT = (
     "　　　/印象　看本机对你的印象\n"
     "【梗库】/梗 查 词　联网查梗并记下；/梗　看最近收录　更多用法：/help 梗\n"
     "【搓图】/搓图 表情名 要加的字　例：/搓图 睦子米 今天也不想上班　/搓图 列表\n"
+    "【语音】/语音 [海星|暗潮] 文字　让本机用语音说出来（引用消息后 /语音 可朗读）\n"
     "【体力】/体力　查绝区零电量　私聊绑定：/绑定体力 绝区零 <UID> <Cookie>\n"
     "【接话】/接话 [5%|0.03|关|默认]　调整本群随机接话概率\n"
     "\n"
@@ -586,6 +602,19 @@ HELP_TOPICS = {
         "大肥鱼说会自动加灰色「已思考（用时X秒）>」，秒数随机。\n"
         "限制：建议 24~40 字；超长会自动缩小字号，缩到最小仍塞不下才拒绝。"
     ),
+    "语音": (
+        "【语音 · 完整用法】\n"
+        "\n"
+        "让本机说话：/语音 [海星|暗潮] <要读的文字>\n"
+        "　例：/语音 早上好呀　　/语音 暗潮 该起床了\n"
+        "　引用一条消息后只发 /语音，就把那条消息念出来。\n"
+        "　音色：海星（女声，默认）/ 暗潮（男声）；最多 150 字。\n"
+        "\n"
+        "听你说话：单聊直接发语音，群里 @我 发语音。\n"
+        "　会用 DeepSeek 语音识别转成文字，再正常回你；私聊里能回语音就回语音。\n"
+        "　识别失败时会退回 QQ 的参考文本，都拿不到才说没听清。\n"
+        "别名：/朗读、/说话 与 /语音 同义。"
+    ),
     "名片": (
         "【游戏名片 · 完整用法】\n"
         "\n"
@@ -611,6 +640,10 @@ HELP_TOPIC_ALIASES = {
     "查梗": "梗",
     "表情包": "搓图",
     "做图": "搓图",
+    "朗读": "语音",
+    "说话": "语音",
+    "tts": "语音",
+    "asr": "语音",
     "绝区零": "体力",
     "zzz": "体力",
 }
@@ -657,6 +690,8 @@ SLANG_RE = re.compile(r"^/黑话(?:\s+(.*))?$", re.DOTALL)
 MEME_RE = re.compile(r"^/梗(?:\s+(.*))?$", re.DOTALL)
 # 搓图：/搓图 表情名 要加的字（必须带斜杠；文字里可以有空格）
 CUOTU_RE = re.compile(r"^/搓图(?:\s+(.*))?$", re.DOTALL)
+# 语音合成：/语音 [海星|暗潮] 要读的文字（必须带斜杠；/朗读、/说话 同义）
+VOICE_CMD_RE = re.compile(r"^/(?:语音|朗读|说话)(?:\s+(.*))?$", re.DOTALL)
 IMPRESSION_RE = re.compile(r"^/印象(?:\s+(.*))?$", re.DOTALL)
 USAGE_RE = re.compile(r"^/用量(?:\s+(\d{1,3}))?$", re.DOTALL)
 
@@ -1011,12 +1046,78 @@ def collect_video_url(message) -> str:
     return ""
 
 
+def collect_voice_attachment(message) -> dict | None:
+    """
+    取本条消息里的语音附件（原始 payload 的 dict）。
+
+    QQ 语音消息的附件 content_type=voice，原始 payload 里还会多带两个字段：
+      voice_wav_url   平台把 SILK 转好的 WAV 地址（喂 DeepSeek ASR 用这个）
+      asr_refer_text  QQ 自己的语音转文字参考（ASR 不可用时的兜底）
+    botpy 的 Attachment 对象不保留这两个字段，所以必须读 raw payload。
+    """
+    raw = get_raw(message)
+    atts = raw.get("attachments") if isinstance(raw, dict) else None
+    if isinstance(atts, list):
+        for att in atts:
+            if not isinstance(att, dict):
+                continue
+            if str(att.get("content_type") or "").lower() == "voice" or att.get(
+                "voice_wav_url"
+            ):
+                return att
+            # 个别版本 content_type 写成 audio/*，但带了语音专属字段
+            if att.get("asr_refer_text") and str(
+                att.get("content_type") or ""
+            ).lower().startswith("audio/"):
+                return att
+    # 兜底：SDK 附件对象只认 content_type == voice（拿不到额外字段）
+    for att in getattr(message, "attachments", None) or []:
+        if str(getattr(att, "content_type", "") or "").lower() == "voice":
+            return {
+                "url": getattr(att, "url", "") or "",
+                "filename": getattr(att, "filename", "") or "",
+                "size": getattr(att, "size", 0) or 0,
+                "content_type": "voice",
+            }
+    return None
+
+
 def media_placeholder(message) -> str:
-    """群聊缓冲用：只发图片/视频时记一个占位，不下载媒体。"""
+    """群聊缓冲用：只发图片/视频/语音时记一个占位，不下载媒体。"""
     if collect_video_url(message):
         return "[视频]"
     if collect_image_attachments(message):
         return "[图片]"
+    if collect_voice_attachment(message) is not None:
+        return "[语音]"
+    return ""
+
+
+async def transcribe_voice_message(message) -> str:
+    """
+    把消息里的语音转成文字。
+
+    优先：下载平台转好的 voice_wav_url → DeepSeek ASR（/v1/tools/asr）。
+    兜底：ASR 失败/未配置/没有 WAV 地址时用 QQ 的 asr_refer_text。
+    两者都拿不到返回空串（调用方回「没听清」），不抛异常。
+    """
+    att = collect_voice_attachment(message)
+    if not att:
+        return ""
+    refer = str(att.get("asr_refer_text") or "").strip()
+    wav_url = str(att.get("voice_wav_url") or "").strip()
+    if voice.available() and wav_url:
+        try:
+            wav = await asyncio.to_thread(voice.download_audio, wav_url)
+            text = await asyncio.to_thread(voice.asr_any, wav)
+            if text:
+                return text
+            log.info("[语音] DeepSeek ASR 返回空文本")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[语音] DeepSeek ASR 转写失败：%s", exc)
+    if refer:
+        log.info("[语音] 退回 QQ 参考文本（%d 字）", len(refer))
+        return refer
     return ""
 
 
@@ -1292,11 +1393,105 @@ def _png_first_frame_temp(path: str) -> str:
 
 
 async def _upload_once(
-    up: MediaUploader, scope: str, scene_id: str, path: str, name: str
+    up: MediaUploader,
+    scope: str,
+    scene_id: str,
+    path: str,
+    name: str,
+    file_type: int = FILE_TYPE_IMAGE,
 ) -> str:
+    if file_type == FILE_TYPE_VOICE:
+        if scope == "group":
+            return await up.upload_group_voice(scene_id, path, name)
+        return await up.upload_c2c_voice(scene_id, path, name)
     if scope == "group":
         return await up.upload_group_image(scene_id, path, name)
     return await up.upload_c2c_image(scene_id, path, name)
+
+
+async def _upload_local_media(
+    up: MediaUploader,
+    scope: str,
+    scene_id: str,
+    path: str,
+    name: str,
+    file_type: int = FILE_TYPE_IMAGE,
+    force_fresh: bool = False,
+) -> str:
+    """
+    上传本地富媒体（图片 / 语音），返回 file_info。
+
+    同一会话内**同一份文件**会命中缓存，直接返回上次的 file_info —— 省掉约 2 秒的
+    「预上传 → 分片 → 合并」。按内容哈希去重，所以内容一样就是同一个 file_info。
+
+    :param file_type: 1=图片，3=语音（见 uploader.py）
+    :param force_fresh: 忽略缓存强制重传。用于缓存里的 file_info 已过期、导致发送
+        失败时重试。
+    """
+    with open(path, "rb") as fh:
+        data = fh.read()
+    kind = "voice" if file_type == FILE_TYPE_VOICE else "image"
+    key = _file_info_key(scope, scene_id, data, kind)
+
+    if not force_fresh:
+        cached = _file_info_get(key)
+        if cached:
+            log.info("[富媒体] 命中 file_info 缓存，跳过上传")
+            return cached
+
+    if file_type == FILE_TYPE_IMAGE:
+        # 保持旧的可替换点：测试/调用方可能只替换 _upload_local_image_uncached
+        info = await _upload_local_image_uncached(up, scope, scene_id, path, name)
+    else:
+        info = await _upload_local_media_uncached(
+            up, scope, scene_id, path, name, file_type
+        )
+    _file_info_put(key, info)
+    return info
+
+
+async def _upload_local_image_uncached(
+    up: MediaUploader, scope: str, scene_id: str, path: str, name: str
+) -> str:
+    """上传图片（无缓存）；保留原名作为测试/调用方的可替换点。"""
+    return await _upload_local_media_uncached(
+        up, scope, scene_id, path, name, FILE_TYPE_IMAGE
+    )
+
+
+async def _upload_local_media_uncached(
+    up: MediaUploader,
+    scope: str,
+    scene_id: str,
+    path: str,
+    name: str,
+    file_type: int = FILE_TYPE_IMAGE,
+) -> str:
+    """
+    真正走一遍上传流程（无缓存）。
+
+    平台对动图的支持不稳定：GIF 在部分版本会被以 850019 拒绝。这里先按原格式
+    试一次——发得出去就保留动图；被拒则自动转成 PNG 首帧重试，保证发得出去。
+    语音不做降级，失败直接抛给调用方。
+    """
+    try:
+        return await _upload_once(up, scope, scene_id, path, name, file_type)
+    except UploadError as exc:
+        if file_type != FILE_TYPE_IMAGE or not _is_format_rejected(exc):
+            raise
+        log.warning("平台拒绝该格式，降级为 PNG 首帧重试：%s", exc)
+
+    png_path = await asyncio.to_thread(_png_first_frame_temp, path)
+    try:
+        return await _upload_once(
+            up, scope, scene_id, png_path, os.path.splitext(name)[0] + ".png",
+            FILE_TYPE_IMAGE,
+        )
+    finally:
+        try:
+            os.remove(png_path)
+        except OSError:
+            pass
 
 
 async def _upload_local_image(
@@ -1307,56 +1502,24 @@ async def _upload_local_image(
     name: str,
     force_fresh: bool = False,
 ) -> str:
-    """
-    上传本地图片，返回 file_info。
-
-    同一会话内**同一份文件**会命中缓存，直接返回上次的 file_info —— 省掉约 2 秒的
-    「预上传 → 分片 → 合并」。图片按内容哈希去重，所以内容一样就是同一个 file_info。
-
-    :param force_fresh: 忽略缓存强制重传。用于缓存里的 file_info 已过期、导致发送
-        失败时重试。
-    """
-    with open(path, "rb") as fh:
-        data = fh.read()
-    key = _file_info_key(scope, scene_id, data)
-
-    if not force_fresh:
-        cached = _file_info_get(key)
-        if cached:
-            log.info("[图片] 命中 file_info 缓存，跳过上传")
-            return cached
-
-    info = await _upload_local_image_uncached(up, scope, scene_id, path, name)
-    _file_info_put(key, info)
-    return info
+    """上传本地图片（兼容旧调用方）。"""
+    return await _upload_local_media(
+        up, scope, scene_id, path, name, FILE_TYPE_IMAGE, force_fresh
+    )
 
 
-async def _upload_local_image_uncached(
-    up: MediaUploader, scope: str, scene_id: str, path: str, name: str
+async def _upload_local_voice(
+    up: MediaUploader,
+    scope: str,
+    scene_id: str,
+    path: str,
+    name: str,
+    force_fresh: bool = False,
 ) -> str:
-    """
-    真正走一遍上传流程（无缓存）。
-
-    平台对动图的支持不稳定：GIF 在部分版本会被以 850019 拒绝。这里先按原格式
-    试一次——发得出去就保留动图；被拒则自动转成 PNG 首帧重试，保证发得出去。
-    """
-    try:
-        return await _upload_once(up, scope, scene_id, path, name)
-    except UploadError as exc:
-        if not _is_format_rejected(exc):
-            raise
-        log.warning("平台拒绝该格式，降级为 PNG 首帧重试：%s", exc)
-
-    png_path = await asyncio.to_thread(_png_first_frame_temp, path)
-    try:
-        return await _upload_once(
-            up, scope, scene_id, png_path, os.path.splitext(name)[0] + ".png"
-        )
-    finally:
-        try:
-            os.remove(png_path)
-        except OSError:
-            pass
+    """上传本地语音（file_type=3）。"""
+    return await _upload_local_media(
+        up, scope, scene_id, path, name, FILE_TYPE_VOICE, force_fresh
+    )
 
 
 async def send_image(
@@ -1374,6 +1537,48 @@ async def send_image(
     # message.reply 由 botpy 分发到 post_group_message / post_c2c_message，
     # 并自动带上 msg_id，因此这是被动回复而非主动消息。
     await message.reply(msg_type=7, media={"file_info": file_info})
+
+
+async def send_voice_bytes(
+    message, api, scope: str, scene_id: str, wav: bytes, name: str = "voice.wav"
+) -> bool:
+    """
+    把一段 WAV 音频作为语音条（富媒体 file_type=3）被动回复出去。
+
+    先上传换 file_info（本地文件走分片上传），再用 msg_type=7 发送。
+    缓存里的 file_info 过期时忽略缓存重传一次（和图片发送同一套自愈逻辑）。
+    发送失败返回 False，由调用方决定是否退回文字，不抛异常。
+    """
+    if not wav:
+        return False
+    fd, tmp = tempfile.mkstemp(suffix=".wav")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(wav)
+        up = uploader_of(api)
+        for attempt in (1, 2):
+            file_info = await _upload_local_voice(
+                up, scope, scene_id, tmp, name, force_fresh=(attempt == 2)
+            )
+            try:
+                await message.reply(
+                    msg_type=7,
+                    media={"file_info": file_info},
+                    msg_seq=next_msg_seq(message.id),
+                )
+                return True
+            except Exception as exc:  # noqa: BLE001
+                if attempt == 2:
+                    raise
+                log.info("[语音] 用缓存 file_info 发送失败，忽略缓存重传一次：%s", exc)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("发送语音失败: %s", exc)
+        return False
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 async def _send_preview_sheet(
@@ -2998,8 +3203,26 @@ async def append_chat(scope: str, user_text: str, reply_text: str | None) -> Non
     await maybe_summarize(scope)
 
 
+_GENERIC_URL_RE = re.compile(r"https?://[^\s<>\"'）)】]+", re.IGNORECASE)
+
+
+def _message_links(text: str) -> list[str]:
+    """从一段话里抠出 http(s) 链接（去掉句尾标点）。"""
+    out = []
+    for raw in _GENERIC_URL_RE.findall(text or ""):
+        url = raw.rstrip(".,;:!?，。；：！？")
+        if url:
+            out.append(url)
+    return out
+
+
 async def persona_reply(
-    message, scope: str, content: str, proactive: bool = False
+    message,
+    scope: str,
+    content: str,
+    proactive: bool = False,
+    voice_input: bool = False,
+    api=None,
 ) -> None:
     """
     人格聊天：把非指令文本交给角色模型，并维护该会话的上下文。
@@ -3007,6 +3230,8 @@ async def persona_reply(
     默认被动——被 @ / 单聊才回。`proactive=True` 是群聊随机接话：本机自己
     决定插一句，提示词会强调「先看群里在聊什么、别答非所问」，并注入群友画像。
     单聊「只发图片/视频」也走这里（content 传 IMAGE_ONLY_PLACEHOLDER）。
+    `voice_input=True` 表示这句是语音转写：私聊回复尽量也用语音（失败退回文字）。
+    `api` 用来拿富媒体上传器；不传时尝试 message._api（测试里可省）。
 
     默认：带图消息（含只发图）一次调用视觉模型，人设与纯文本链路共用同一张角色卡。
     两阶段模式（persona.describe_mode()）：视觉模型只做客观描述，再由文本链路
@@ -3191,6 +3416,26 @@ async def persona_reply(
                 task.add_done_callback(_meme_tasks.discard)
         else:
             log.info("[websearch] no result: %s", content[:30])
+    # DeepSeek 服务端读链接：消息/引用里有普通网页链接时，让模型自己打开看完再答。
+    # B 站视频已由 bili 模块解析标题/简介/抽帧，不重复读；时效提问已走上面的搜索。
+    link_read = False
+    if (
+        not media
+        and not proactive
+        and content
+        and content != IMAGE_ONLY_PLACEHOLDER
+        and not search_should
+        and persona.link_read_enabled()
+    ):
+        quote_text = ("\n" + quote) if quote else ""
+        links = [u for u in _message_links(content + quote_text) if not bili.pick_url(u)]
+        if links:
+            link_read = True
+            model_text = (
+                "（消息里有链接：需要时先读链接再回答；读不到就直说，别编造内容。）\n"
+                + model_text
+            )
+            log.info("[读链接] 启用 DeepSeek 读链接：%s", links[0][:80])
     # 群聊背景：把最近没 @ 机器人的群消息也喂给模型（只作背景，不主动回复）。
     # 排除当前这条（正文已单独传了），避免同一句话出现两次。
     ctx = ""
@@ -3284,6 +3529,7 @@ async def persona_reply(
                 history, model_text, scope,
                 temperature=0.5 if factual else (0.9 if proactive else 0.8),
                 reasoning=reasoning,
+                read_links=link_read,
             )
         elif images:
             # 描述失败：退回单次视觉调用（仍带打标线索 + 媒体说明）
@@ -3297,6 +3543,7 @@ async def persona_reply(
                 history, model_text, scope,
                 temperature=0.5 if factual else (0.9 if proactive else 0.8),
                 reasoning=reasoning,
+                read_links=link_read,
             )
     elif images:
         if hints:
@@ -3309,6 +3556,7 @@ async def persona_reply(
             history, model_text, scope,
             temperature=0.5 if factual else (0.9 if proactive else 0.8),
             reasoning=reasoning,
+            read_links=link_read,
         )
     if not reply:
         log.info("[人格] 本轮无回复: scope=%s", scope)
@@ -3331,6 +3579,31 @@ async def persona_reply(
         if len(reply) > 100:
             delay += random.uniform(0.2, 0.8)
         await asyncio.sleep(delay)
+
+    # 语音回复：私聊里收到语音消息时，回复也尽量用语音（TTS → 语音条）。
+    # 太长 / 合成失败 / 发送失败就照旧发文字，绝不因为语音链路丢回复。
+    if (
+        voice_input
+        and scope.startswith("c2c:")
+        and voice.auto_reply()
+        and len(reply) <= voice.max_chars()
+    ):
+        voice_api = api or getattr(message, "_api", None)
+        if voice_api is not None:
+            try:
+                wav = await asyncio.to_thread(
+                    voice.tts, voice.clean_text(reply), voice.tts_voice()
+                )
+                scene = scope.split(":", 1)[1]
+                if await send_voice_bytes(
+                    message, voice_api, "c2c", scene, wav, "voice.wav"
+                ):
+                    await append_chat(scope, content, reply)
+                    log.info("[人格] 已语音回复 scope=%s: %s", scope, reply[:40])
+                    return
+                log.warning("[语音] 语音回复发送失败，改发文字: scope=%s", scope)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[语音] 语音回复失败，改发文字: scope=%s %s", scope, exc)
 
     parts = split_reply(reply) if CHAT_SPLIT else [reply]
     if len(parts) > 1:
@@ -3650,6 +3923,76 @@ async def do_stamina(message, scope: str, text: str) -> None:
         await message.reply(content="绝区零查询异常，稍后再试。")
         return
     await message.reply(content=zzz.format_note(note))
+
+
+def _quoted_for_voice(quote: str) -> str:
+    """引用消息的平台展开文本 → 适合朗读的纯文字（去标记与省略行）。"""
+    lines = []
+    for raw in (quote or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("==="):
+            continue
+        if QUOTE_MARKER in line:
+            line = line.replace(QUOTE_MARKER, "").strip()
+        line = re.sub(r"^\[消息(?:类型|内容)\]\s*", "", line).strip()
+        if line:
+            lines.append(line)
+    return voice.clean_text(" ".join(lines))
+
+
+async def do_voice(message, api, scope: str, scene_id: str, text: str) -> None:
+    """/语音：用 DeepSeek TTS 把一段文字读成语音条。"""
+    match = VOICE_CMD_RE.match(text)
+    arg = ((match.group(1) if match else "") or "").strip()
+    if not arg:
+        quote = quoted_content(message)
+        if quote:
+            arg = _quoted_for_voice(quote)
+    if not arg:
+        await message.reply(content=voice.help_text())
+        return
+    if not voice.enabled():
+        await message.reply(content="语音功能已关闭。")
+        return
+    if not voice.key():
+        await message.reply(content="语音功能还没配置 API Key。")
+        return
+
+    voice_id, body = voice.split_args(arg)
+    body = voice.clean_text(body)
+    if not body:
+        await message.reply(content=voice.help_text())
+        return
+    limit = voice.max_chars()
+    if len(body) > limit:
+        await message.reply(
+            content=f"太长了：{len(body)} 字，语音最多 {limit} 字，挑短一点的说。"
+        )
+        return
+    hit = sensitive.filter.hit(body)
+    if hit:
+        log.info("[语音] 命中敏感词，已拒绝：%s", hit)
+        await message.reply(content="这句不适合念出来，换一句吧。")
+        return
+    key = f"{scope}:{scene_id}:{author_openid(message)}"
+    if not voice_cooldown.allow(key):
+        await message.reply(content=f"语音冷却中，{VOICE_COOLDOWN:.0f} 秒后再试。")
+        return
+    try:
+        wav = await asyncio.to_thread(voice.tts, body, voice_id)
+    except voice.VoiceError as exc:
+        log.warning("[语音] TTS 失败：%s", exc)
+        await message.reply(content="语音合成失败了，稍后再试。")
+        return
+    except Exception as exc:  # noqa: BLE001
+        log.exception("[语音] TTS 异常：%s", exc)
+        await message.reply(content="语音合成失败了，稍后再试。")
+        return
+    ok = await send_voice_bytes(message, api, scope, scene_id, wav, "voice.wav")
+    if not ok:
+        await message.reply(content="语音发送失败了，稍后再试。")
+        return
+    log.info("[语音] TTS %d 字 voice=%s：%s", len(body), voice_id, body[:30])
 
 
 async def do_cuotu(message, api, scope: str, scene_id: str, text: str) -> None:
@@ -3980,6 +4323,10 @@ async def handle_command(message, api, scope: str, scene_id: str, content: str) 
         await do_cuotu(message, api, scope, scene_id, text)
         return True
 
+    if VOICE_CMD_RE.match(text):
+        await do_voice(message, api, scope, scene_id, text)
+        return True
+
     if MEME_RE.match(text):
         await do_meme(message, store_scope, text)
         return True
@@ -4180,21 +4527,44 @@ class MyClient(botpy.Client):
             return
 
         has_image = pick_image_attachment(message.attachments) is not None
+        has_voice = collect_voice_attachment(message) is not None
         log.info(
-            "[群@] group=%s %s: %s%s",
+            "[群@] group=%s %s: %s%s%s",
             message.group_openid,
             (message.author.member_openid or "")[:8],
             _loggable_content(content),
             " [+图片]" if has_image else "",
+            " [+语音]" if has_voice else "",
         )
         remember_recent_image(
             "group", message.group_openid, author_openid(message), message
         )
 
         try:
-            # 只有 @ 没有任何内容 → 视为 /help；但 @ 了还带图且开了看图，
-            # 是想让机器人看图，交给人格链路（没开看图则维持 /help）
+            # 只有 @ 没有任何内容：语音先转写；带图走看图；其余视为 /help。
             if not content:
+                if has_voice:
+                    transcript = await transcribe_voice_message(message)
+                    if not transcript:
+                        await message.reply(content="语音没听清，再说一遍？")
+                        return
+                    log.info(
+                        "[语音] 群@ 转写 %d 字：%s",
+                        len(transcript), _loggable_content(transcript)[:60],
+                    )
+                    await group_ctx.remember(
+                        message.group_openid,
+                        message.id,
+                        author_openid(message),
+                        _loggable_content(transcript),
+                        author_display_name(message),
+                    )
+                    await persona_reply(
+                        message,
+                        f"group:{message.group_openid}",
+                        transcript,
+                    )
+                    return
                 if (collect_image_attachments(message) or collect_video_url(message)) and persona.vision_enabled():
                     await group_ctx.remember(
                         message.group_openid,
@@ -4240,6 +4610,7 @@ class MyClient(botpy.Client):
             return
 
         mentions_me = mentioned_bot(message)
+        has_voice = collect_voice_attachment(message) is not None
 
         # 管理员群：如果有因为没开主动发言而积压的用量日报，趁普通聊天补发。
         # 跳过指令和 @ 消息，避免和它们的回复抢 msg_seq。
@@ -4252,10 +4623,31 @@ class MyClient(botpy.Client):
             await usage_report.flush_pending(message, next_msg_seq(message.id))
 
         if not content:
-            # 只 @ 了机器人、没写正文 → 与「群@」事件保持一致，给帮助；
-            # @ 了还带图且开了看图则是想让它看图，交给人格链路
+            # 只 @ 了机器人、没写正文 → 语音先转写；带图且开了看图走看图；
+            # 其余与「群@」事件保持一致，给帮助。
             if mentions_me:
-                if (collect_image_attachments(message) or collect_video_url(message)) and persona.vision_enabled():
+                if has_voice:
+                    transcript = await transcribe_voice_message(message)
+                    if not transcript:
+                        await message.reply(content="语音没听清，再说一遍？")
+                        return
+                    log.info(
+                        "[语音] 群全量 转写 %d 字：%s",
+                        len(transcript), _loggable_content(transcript)[:60],
+                    )
+                    await group_ctx.remember(
+                        message.group_openid,
+                        message.id,
+                        author_openid(message),
+                        _loggable_content(transcript),
+                        author_display_name(message),
+                    )
+                    await persona_reply(
+                        message,
+                        f"group:{message.group_openid}",
+                        transcript,
+                    )
+                elif (collect_image_attachments(message) or collect_video_url(message)) and persona.vision_enabled():
                     await group_ctx.remember(
                         message.group_openid,
                         message.id,
@@ -4269,7 +4661,7 @@ class MyClient(botpy.Client):
                 else:
                     await send_help(message, self.api, "group", message.group_openid)
             else:
-                # 没 @ 机器人的图片/视频也记一笔，后面被 @ 时能接上“刚发了张图”
+                # 没 @ 机器人的图片/视频/语音也记一笔，后面被 @ 时能接上“刚发了张图/语音”
                 ph = media_placeholder(message)
                 if ph:
                     await group_ctx.remember(
@@ -4282,10 +4674,11 @@ class MyClient(botpy.Client):
             return
 
         log.info(
-            "[群全量] group=%s %s%s",
+            "[群全量] group=%s %s%s%s",
             message.group_openid,
             _loggable_content(content)[:60],
             " [+@本机]" if mentions_me else "",
+            " [+语音]" if has_voice else "",
         )
         remember_recent_image(
             "group", message.group_openid, author_openid(message), message
@@ -4364,7 +4757,13 @@ class MyClient(botpy.Client):
 
         content = normalize_incoming(message.content)
         has_image = pick_image_attachment(message.attachments) is not None
-        log.info("[单聊] %s%s", _loggable_content(content), " [+图片]" if has_image else "")
+        has_voice = collect_voice_attachment(message) is not None
+        log.info(
+            "[单聊] %s%s%s",
+            _loggable_content(content),
+            " [+图片]" if has_image else "",
+            " [+语音]" if has_voice else "",
+        )
 
         openid = getattr(message.author, "user_openid", None) or getattr(
             message.author, "member_openid", None
@@ -4374,13 +4773,28 @@ class MyClient(botpy.Client):
         )
 
         try:
+            voice_input = False
+            # 语音消息：先走 DeepSeek ASR 转成文字，再当成普通文本往下走。
+            if has_voice and not content:
+                transcript = await transcribe_voice_message(message)
+                if transcript:
+                    content = transcript
+                    voice_input = True
+                    log.info(
+                        "[语音] 单聊转写 %d 字：%s",
+                        len(transcript), _loggable_content(transcript)[:60],
+                    )
+                else:
+                    await message.reply(content="语音没听清，再说一遍？")
+                    return
             # 空内容：只发了一张图片（含引用的图片）→ 交给人格链路：开了看图
             # 就能让模型「看着图」回复，图不可用时自动退回旧行为（只记占位）
             # 其余空内容（例如只发了个表情）→ 视为 /help（管理员给完整表）
             if not content:
                 if collect_image_attachments(message) or collect_video_url(message):
                     await persona_reply(
-                        message, f"c2c:{openid or 'unknown'}", IMAGE_ONLY_PLACEHOLDER
+                        message, f"c2c:{openid or 'unknown'}", IMAGE_ONLY_PLACEHOLDER,
+                        api=self.api,
                     )
                     return
                 await send_help(
@@ -4394,7 +4808,13 @@ class MyClient(botpy.Client):
             if await handle_command(message, self.api, "c2c", openid, content):
                 return
             # 非指令文本 → 人格聊天（单聊没有 @ 的概念，直接触发）
-            await persona_reply(message, f"c2c:{openid or 'unknown'}", content)
+            await persona_reply(
+                message,
+                f"c2c:{openid or 'unknown'}",
+                content,
+                voice_input=voice_input,
+                api=self.api,
+            )
         except Exception as exc:  # noqa: BLE001
             log.exception("回复单聊消息失败: %s", exc)
 
