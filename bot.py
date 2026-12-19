@@ -820,11 +820,45 @@ def normalize_incoming(raw: str) -> str:
     return _LEADING_MENTION_RE.sub("", text).strip()
 
 
+_RECORD_ATTACH_RE = re.compile(r"^([ \t]*)\[附件\d+\][^\n]*$", re.MULTILINE)
+
+
+def compact_record_content(text: str) -> str:
+    """
+    合并转发聊天记录的平台展开文本：附件行只留 [图片]/[动图]/[视频]/[文件]/[附件]。
+
+    平台会把每张图展开成「类型/文件名/尺寸/大小/URL」一行，几十张图就是几万字；
+    随机 URL 也会误触 sensitive 词表（2026-12-19 gcd 误杀），模型也不需要这些元数据。
+    """
+    raw = text or ""
+    if "[附件" not in raw:
+        return raw
+
+    def repl(match: re.Match) -> str:
+        line = match.group(0)
+        if "类型:图片" in line:
+            label = "[图片]"
+        elif "类型:动图" in line:
+            label = "[动图]"
+        elif "类型:视频" in line:
+            label = "[视频]"
+        elif "类型:文件" in line:
+            label = "[文件]"
+        else:
+            label = "[附件]"
+        return match.group(1) + label
+
+    return _RECORD_ATTACH_RE.sub(repl, raw)
+
+
 def _loggable_content(text: str) -> str:
     """绑定体力会带 Cookie，日志里只留占位，绝不能把凭证写进 journal。"""
     raw = text or ""
     if raw.startswith(("/绑定体力", "/绑定zzz")):
         return "[敏感绑定命令]"
+    if len(raw) > 400:
+        compact = " ".join(compact_record_content(raw).split())
+        return compact[:300] + f"…（共 {len(raw)} 字）"
     return raw
 
 
@@ -3321,6 +3355,12 @@ async def persona_reply(
     if sensitive.filter.hit(content):
         log.info("[人格] 命中敏感词，已静默: scope=%s", scope)
         return
+
+    # 合并转发记录：附件行压缩成 [图片]/[动图] 再进模型与记忆，别塞几万字文件名/URL
+    compacted = compact_record_content(content)
+    if compacted != content:
+        log.info("[人格] 合并记录已压缩：%d 字 -> %d 字", len(content), len(compacted))
+        content = compacted
 
     reasoning = PROACTIVE_REASONING if proactive else PASSIVE_REASONING
 

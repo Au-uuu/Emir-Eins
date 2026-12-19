@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 
 log = logging.getLogger("qqbot.sensitive")
 
@@ -55,6 +56,22 @@ _STRIP_TABLE = {ord(c): None for c in _STRIP_CHARS}
 def normalize(text: str) -> str:
     """归一化：全角转半角、转小写、去掉空白与常见分隔符。"""
     return (text or "").translate(_FULLWIDTH).lower().translate(_STRIP_TABLE)
+
+
+# 平台展开的合并转发/附件信息里充满随机 URL base64 与附件元数据；
+# 词表里有 gcd/gfw/hjt 这类 3 字母缩写，随机字符串命中会把整条正常消息静默掉
+# （2026-12-19 实测：一条 89 张图的聊天记录在两张图片 URL 里随机出现 gcd）。
+_URL_NOISE_RE = re.compile(r"https?://[^\s]+", re.IGNORECASE)
+_ATTACH_LINE_RE = re.compile(r"^[ \t]*\[附件\d+\][^\n]*", re.MULTILINE)
+
+
+def sanitize(text: str) -> str:
+    """匹配前剔除 URL 与 QQ 附件元数据行（只清噪声，不动正常正文）。"""
+    raw = text or ""
+    if "http" in raw.lower() or "[附件" in raw:
+        raw = _URL_NOISE_RE.sub(" ", raw)
+        raw = _ATTACH_LINE_RE.sub(" ", raw)
+    return raw
 
 
 class WordFilter:
@@ -142,7 +159,7 @@ class WordFilter:
         self._load()
         if not self._words:
             return None
-        flat = normalize(text)
+        flat = normalize(sanitize(text))
         if not flat:
             return None
 
