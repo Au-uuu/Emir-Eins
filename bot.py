@@ -37,7 +37,6 @@ import cuotu
 import fortune
 import group_context
 import help_image
-import imgsearch
 import kb
 import learning
 import meme
@@ -102,9 +101,6 @@ VOICE_COOLDOWN = max(0.0, float(os.getenv("QQ_BOT_VOICE_COOLDOWN", "5") or 0))
 
 # 电棍活字印刷限流：同一会话同一人两次 /活字印刷 的最小间隔（秒）
 OTTO_COOLDOWN = max(0.0, float(os.getenv("QQ_BOT_OTTO_COOLDOWN", "5") or 0))
-
-# 图片搜索限流：同一会话同一人两次 /搜图 的最小间隔（秒）
-IMGSEARCH_COOLDOWN = max(0.0, float(os.getenv("QQ_BOT_IMGSEARCH_COOLDOWN", "8") or 0))
 
 # 人格聊天：同一会话的最小回复间隔（秒），防止连点烧 token；0 = 不限流
 CHAT_COOLDOWN = float(os.getenv("QQ_BOT_CHAT_COOLDOWN", "5") or 0)
@@ -321,7 +317,6 @@ cooldown = Cooldown(GROUP_REPLY_COOLDOWN)
 cuotu_cooldown = Cooldown(CUOTU_COOLDOWN)
 voice_cooldown = Cooldown(VOICE_COOLDOWN)
 otto_cooldown = Cooldown(OTTO_COOLDOWN)
-imgsearch_cooldown = Cooldown(IMGSEARCH_COOLDOWN)
 stamina_cooldown = Cooldown(10)
 
 # 被动回复 msg_seq 计数：QQ 按「msg_id + msg_seq」去重，而 SDK 的 reply() 永远发
@@ -478,7 +473,6 @@ HELP_TEXT = (
     "【搓图】/搓图 表情名 要加的字　例：/搓图 睦子米 今天也不想上班　/搓图 列表\n"
     "【语音】/语音 [海星|暗潮] 文字　让本机用语音说出来（引用消息后 /语音 可朗读）\n"
     "【电棍】/活字印刷 文字　用电棍原声活字印刷念一句（引用消息可念引用内容）\n"
-    "【搜图】/搜图 关键词　联网找图；/以图搜图 发图或引用图找相似图和出处\n"
     "【体力】/体力　查绝区零电量　私聊绑定：/绑定体力 绝区零 <UID> <Cookie>\n"
     "【接话】/接话 [5%|0.03|关|默认]　调整本群随机接话概率\n"
     "\n"
@@ -652,19 +646,6 @@ HELP_TOPICS = {
         "其余按字拼电棍原声素材；英文字母和数字按电棍读法念。\n"
         "最多 60 字；同一会话同一人 5 秒冷却；生成的是语音条（别名 /otto、/电棍）。"
     ),
-    "搜图": (
-        "【搜图 · 完整用法】\n"
-        "\n"
-        "以文搜图：/搜图 <关键词>\n"
-        "　例：/搜图 猫猫 表情包　/搜图 DeepSeek 海报\n"
-        "以图搜图：/以图搜图 [补充说明]（别名 /搜同款、/搜相似）\n"
-        "　发图时把 /以图搜图 写在文字里；或引用一张图后发 /以图搜图；\n"
-        "　也可以先发图再发 /以图搜图（10 分钟内最近一张图）。\n"
-        "　带图的 /搜图 <补充说明> 也按以图搜图处理。\n"
-        "\n"
-        "返回来源标题 + 来源页链接，并发送最多 3 张结果图；\n"
-        "数据来自 DeepSeek Search API 图片搜索；同一会话同一人 8 秒冷却。"
-    ),
     "名片": (
         "【游戏名片 · 完整用法】\n"
         "\n"
@@ -698,11 +679,6 @@ HELP_TOPIC_ALIASES = {
     "otto": "活字印刷",
     "活字": "活字印刷",
     "鬼畜": "活字印刷",
-    "以图搜图": "搜图",
-    "搜图片": "搜图",
-    "搜同款": "搜图",
-    "搜相似": "搜图",
-    "找图": "搜图",
     "绝区零": "体力",
     "zzz": "体力",
 }
@@ -753,12 +729,6 @@ CUOTU_RE = re.compile(r"^/搓图(?:\s+(.*))?$", re.DOTALL)
 VOICE_CMD_RE = re.compile(r"^/(?:语音|朗读|说话)(?:\s+(.*))?$", re.DOTALL)
 # 电棍活字印刷：/活字印刷 要念的文字（别名 /otto、/电棍）
 OTTO_CMD_RE = re.compile(r"^/(?:活字印刷|otto|电棍)(?:\s+(.*))?$", re.DOTALL | re.IGNORECASE)
-# 图片搜索：/搜图 <关键词>（带图时也能按以图搜图处理）
-IMGSEARCH_CMD_RE = re.compile(r"^/(?:搜图|搜图片)(?:\s+(.*))?$", re.DOTALL)
-# 以图搜图：/以图搜图 [补充说明]（别名 /搜同款、/搜相似）
-IMGSEARCH_SIMILAR_RE = re.compile(
-    r"^/(?:以图搜图|搜同款|搜相似)(?:\s+(.*))?$", re.DOTALL
-)
 IMPRESSION_RE = re.compile(r"^/印象(?:\s+(.*))?$", re.DOTALL)
 USAGE_RE = re.compile(r"^/用量(?:\s+(\d{1,3}))?$", re.DOTALL)
 
@@ -4218,122 +4188,6 @@ async def do_otto(message, api, scope: str, scene_id: str, text: str) -> None:
     log.info("[活字印刷] %d 字：%s", len(body), body[:40])
 
 
-async def do_imgsearch(
-    message, api, scope: str, scene_id: str, text: str, similar: bool = False
-) -> None:
-    """/搜图（以文搜图）与 /以图搜图（以图搜图，基于 DeepSeek Search API 图片搜索）。"""
-    pattern = IMGSEARCH_SIMILAR_RE if similar else IMGSEARCH_CMD_RE
-    match = pattern.match(text)
-    arg = ((match.group(1) if match else "") or "").strip()
-
-    if not imgsearch.enabled():
-        await message.reply(content="搜图功能已关闭。")
-        return
-    if not imgsearch.available():
-        await message.reply(content="搜图功能还没配置搜索 API Key。")
-        return
-
-    # 找图：本条附件 / 引用图 / 10 分钟内最近发的图；有图就按以图搜图处理
-    att, _source = resolve_image_attachment(message)
-    if att is None or not getattr(att, "url", None):
-        att = recall_recent_image(scope, scene_id, author_openid(message))
-    has_image = att is not None and bool(getattr(att, "url", None))
-
-    if similar and not has_image:
-        await message.reply(
-            content=(
-                "用法：发图时带上 /以图搜图（可加补充说明），或引用一张图后发 /以图搜图。\n"
-                "例：/以图搜图 同款　/以图搜图 出处"
-            )
-        )
-        return
-    if not has_image and not arg:
-        await message.reply(content=imgsearch.help_text())
-        return
-
-    if arg:
-        hit = sensitive.filter.hit(arg)
-        if hit:
-            log.info("[搜图] 命中敏感词，已拒绝：%s", hit)
-            await message.reply(content="这个搜索词不太合适，换一个吧。")
-            return
-
-    key = f"{scope}:{scene_id}:{author_openid(message)}"
-    if not imgsearch_cooldown.allow(key):
-        await message.reply(content=f"搜图冷却中，{IMGSEARCH_COOLDOWN:.0f} 秒后再试。")
-        return
-
-    count = imgsearch.result_count()
-    used_query = arg
-    try:
-        if has_image:
-            data = await store.download(att.url)
-            results = await asyncio.to_thread(
-                imgsearch.search_similar, data, arg, count
-            )
-        else:
-            results, used_query = await asyncio.to_thread(
-                imgsearch.search_images_auto, arg, count
-            )
-    except imgsearch.SearchError as exc:
-        log.warning("[搜图] 搜索失败：%s", exc)
-        await message.reply(content=f"搜图失败：{exc}")
-        return
-    except Exception as exc:  # noqa: BLE001
-        log.exception("[搜图] 搜索异常：%s", exc)
-        await message.reply(content="搜图出错了，稍后再试。")
-        return
-
-    if not results:
-        await message.reply(content="没搜到相关图片，换个关键词试试。")
-        return
-
-    # 下载并发送结果图（转成 QQ 可发送格式；单张失败只跳过不拖垮整条）
-    sent = 0
-    max_send = imgsearch.send_count()
-    ext_map = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif"}
-    for item in results:
-        if sent >= max_send:
-            break
-        img_url = imgsearch.result_image_url(item)
-        if not img_url:
-            continue
-        try:
-            raw = await store.download(img_url)
-            norm, mime, _ = ImageStore._normalize(raw, None)
-            if len(norm) > VISION_MAX_IMAGE_BYTES:
-                log.info("[搜图] 结果图过大已跳过：%d 字节", len(norm))
-                continue
-            ext = ext_map.get(mime, ".jpg")
-            if await _reply_image_bytes(
-                message, api, scope, scene_id, norm, f"imgsearch_{sent + 1}{ext}"
-            ):
-                sent += 1
-        except Exception as exc:  # noqa: BLE001
-            log.info("[搜图] 结果图下载/转换失败，跳过：%s", exc)
-
-    sources = imgsearch.format_sources(results, limit=4)
-    if not sources:
-        if sent:
-            return
-        await message.reply(content="搜到了结果但内容都取不下来，稍后再试。")
-        return
-
-    header = f"【搜图】共 {len(results)} 条结果" + (f"，已发 {sent} 张图" if sent else "")
-    await message.reply(
-        content=(header + "\n" + sources).strip(),
-        msg_seq=next_msg_seq(message.id),
-    )
-    log.info(
-        "[搜图] %s %d 条，发图 %d 张：%s%s",
-        "以图搜图" if has_image else "以文搜图",
-        len(results),
-        sent,
-        (arg or "（无补充）")[:40],
-        f"（实用查询：{used_query[:60]}）" if used_query != arg else "",
-    )
-
-
 async def do_cuotu(message, api, scope: str, scene_id: str, text: str) -> None:
     """/搓图：把一句话画进角色表情的空白气泡。"""
     match = CUOTU_RE.match(text)
@@ -4668,14 +4522,6 @@ async def handle_command(message, api, scope: str, scene_id: str, content: str) 
 
     if OTTO_CMD_RE.match(text):
         await do_otto(message, api, scope, scene_id, text)
-        return True
-
-    if IMGSEARCH_SIMILAR_RE.match(text):
-        await do_imgsearch(message, api, scope, scene_id, text, similar=True)
-        return True
-
-    if IMGSEARCH_CMD_RE.match(text):
-        await do_imgsearch(message, api, scope, scene_id, text, similar=False)
         return True
 
     if MEME_RE.match(text):
