@@ -27,9 +27,11 @@ import base64
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 
 log = logging.getLogger("qqbot.imgsearch")
 
@@ -169,6 +171,67 @@ def _normalize_results(body: dict) -> list[dict]:
         if isinstance(item, dict):
             out.append(item)
     return out
+
+
+def search_text(query: str, count: int = 5) -> list[dict]:
+    """文本搜索（用于给图片搜索补作品名上下文）；失败抛 SearchError。"""
+    query = (query or "").strip()
+    if not query:
+        raise SearchError("没有搜索关键词")
+    payload = {"type": "text", "query": query, "count": max(1, min(50, int(count)))}
+    body = _post(payload)
+    return _normalize_results(body)
+
+
+_WORK_RE = re.compile(r"《([^《》]{2,24})》")
+
+
+def enrich_query(query: str) -> tuple[str, str]:
+    """
+    给「短专有名词」补作品上下文，减少裸名字搜图跑偏。
+
+    实测只搜「樱羽艾玛」时 DeepSeek 图片搜索结果全是不相关网页（土耳其剧集/公众号文章/饭团），
+    但先做一次文本搜索：首条恰好是《樱羽艾玛》百科、提到《魔法少女的魔女审判》，
+    扩成「樱羽艾玛 立绘 魔法少女的魔女审判」后图片搜索第 1 条就是 Danbooru 的 sakuraba ema。
+
+    只在很保守的条件下触发：
+      - query 是 2~8 个纯汉字（不含空格/英文，像角色名/专有名词）；
+      - 文本搜索首条结果的标题（去空白后）与 query 完全相同；
+      - 首条结果的标题/摘要里出现《作品名》。
+    不满足就原样返回，不额外花钱。
+    返回 (实际查询词, 补充的作品名)。
+    """
+    q = (query or "").strip()
+    if not (2 <= len(q) <= 8) or not all("\u4e00" <= ch <= "\u9fff" for ch in q):
+        return q, ""
+    try:
+        results = search_text(q, count=5)
+    except Exception as exc:  # noqa: BLE001
+        log.info("[搜图] 查询补全的文本搜索失败，保持原词：%s", exc)
+        return q, ""
+    if not results:
+        return q, ""
+    top = results[0]
+    title = re.sub(r"\s+", "", str(top.get("title") or ""))
+    if title != q:
+        return q, ""
+    blob = " ".join(str(top.get(k) or "") for k in ("title", "snippet", "summary"))
+    works = _WORK_RE.findall(blob)
+    if not works:
+        return q, ""
+    work = Counter(works).most_common(1)[0][0].strip()
+    if not work or work == q:
+        return q, ""
+    return f"{q} 立绘 {work}", work
+
+
+def search_images_auto(query: str, count: int | None = None) -> tuple[list[dict], str]:
+    """以文搜图（会自动补作品名）；返回 (results, 实际使用的查询词)。"""
+    q = (query or "").strip()
+    effective, work = enrich_query(q)
+    if work:
+        log.info("[搜图] 查询自动补充作品：%r -> %r", q, effective)
+    return search_images(effective, count), effective
 
 
 def search_images(query: str, count: int | None = None,

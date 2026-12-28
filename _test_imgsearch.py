@@ -179,8 +179,47 @@ async def main() -> int:
     check("来源含编号/标题/站点/链接", "1. 猫猫表情包合集（Example）" in src and "https://example.com/cat-memes" in src and "2. 第二张猫图" in src, src)
     check("来源数量限制", "3." not in src)
 
+    print("[2b] 短专有名词自动补作品上下文")
+    orig_search_text = imgsearch.search_text
+    orig_search_images_mod = imgsearch.search_images
+    try:
+        def fake_text_ema(query, count=5):
+            return [
+                {"title": "樱羽艾玛", "snippet": "游戏《魔法少女的魔女审判》中的角色 樱羽艾玛（日语：桜羽エマ）是游戏《魔法少女的魔女审判》的登场角色", "summary": ""},
+                {"title": "樱羽艾玛 - 萌娘百科", "snippet": "《魔法少女的魔女审判》", "summary": ""},
+            ]
+
+        imgsearch.search_text = fake_text_ema
+        expanded, work = imgsearch.enrich_query("樱羽艾玛")
+        check("精确百科标题时补作品名", expanded == "樱羽艾玛 立绘 魔法少女的魔女审判" and work == "魔法少女的魔女审判", (expanded, work))
+
+        imgsearch.search_text = lambda query, count=5: [{"title": "猫猫动力", "snippet": "《药屋少女的呢喃》", "summary": ""}]
+        check("标题不精确不扩写", imgsearch.enrich_query("猫猫") == ("猫猫", ""))
+
+        def no_text(query, count=5):
+            raise AssertionError("不该调用文本搜索")
+
+        imgsearch.search_text = no_text
+        check("带空格/长词不扩写", imgsearch.enrich_query("猫猫 表情包") == ("猫猫 表情包", ""))
+        check("纯英文/长词不扩写", imgsearch.enrich_query("SakurabaEma") == ("SakurabaEma", ""))
+
+        imgsearch.search_text = fake_text_ema
+        seen_q = []
+
+        def fake_raw_images(query, count=None, ori_question=None):
+            seen_q.append(query)
+            return RESULTS[:1]
+
+        imgsearch.search_images = fake_raw_images
+        auto_res, effective = imgsearch.search_images_auto("樱羽艾玛", 4)
+        check("search_images_auto 用扩写后的查询", seen_q == ["樱羽艾玛 立绘 魔法少女的魔女审判"] and effective == seen_q[0] and len(auto_res) == 1, (seen_q, effective))
+    finally:
+        imgsearch.search_text = orig_search_text
+        imgsearch.search_images = orig_search_images_mod
+
     print("[3] /搜图 以文搜图指令接线")
     orig_search_images = bot.imgsearch.search_images
+    orig_search_auto = bot.imgsearch.search_images_auto
     orig_search_similar = bot.imgsearch.search_similar
     orig_download = bot.store.download
     orig_reply_image = bot._reply_image_bytes
@@ -199,11 +238,11 @@ async def main() -> int:
         bot.store.download = fake_download
         bot._reply_image_bytes = fake_reply_image
 
-        def fake_search_images(query, count=None, ori_question=None):
+        def fake_search_auto(query, count=None):
             calls["text"] = (query, count)
-            return RESULTS
+            return RESULTS, query
 
-        bot.imgsearch.search_images = fake_search_images
+        bot.imgsearch.search_images_auto = fake_search_auto
         bot.imgsearch_cooldown = bot.Cooldown(0)
         api = types.SimpleNamespace()
         msg = FakeMessage("/搜图 猫猫 表情包")
@@ -258,7 +297,7 @@ async def main() -> int:
         bot.sensitive.filter.hit = orig_hit
 
         # 无结果
-        bot.imgsearch.search_images = lambda query, count=None, ori_question=None: []
+        bot.imgsearch.search_images_auto = lambda query, count=None: ([], query)
         msg7 = FakeMessage("/搜图 找不到的东西", msg_id="is7")
         await bot.do_imgsearch(msg7, api, "group", "G1", "/搜图 找不到的东西")
         check("无结果提示", any(r and "没搜到" in r for r in msg7.replies), msg7.replies)
@@ -267,13 +306,13 @@ async def main() -> int:
         def boom(*a, **k):
             raise imgsearch.SearchError("HTTP 503 服务繁忙")
 
-        bot.imgsearch.search_images = boom
+        bot.imgsearch.search_images_auto = boom
         msg8 = FakeMessage("/搜图 抽风", msg_id="is8")
         await bot.do_imgsearch(msg8, api, "group", "G1", "/搜图 抽风")
         check("失败提示", any(r and "搜图失败" in r and "503" in r for r in msg8.replies), msg8.replies)
 
         # 冷却
-        bot.imgsearch.search_images = lambda query, count=None, ori_question=None: RESULTS[:1]
+        bot.imgsearch.search_images_auto = lambda query, count=None: (RESULTS[:1], query)
         bot.imgsearch_cooldown = bot.Cooldown(60)
         msg9 = FakeMessage("/搜图  primeira", msg_id="is9")
         await bot.do_imgsearch(msg9, api, "group", "G1", "/搜图 primeira")
@@ -282,6 +321,7 @@ async def main() -> int:
         check("冷却拦截", any(r and "冷却中" in r for r in msg10.replies), msg10.replies)
     finally:
         bot.imgsearch.search_images = orig_search_images
+        bot.imgsearch.search_images_auto = orig_search_auto
         bot.imgsearch.search_similar = orig_search_similar
         bot.store.download = orig_download
         bot._reply_image_bytes = orig_reply_image

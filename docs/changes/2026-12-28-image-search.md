@@ -27,6 +27,10 @@ DeepSeek 2026-12-25 更新：Search API 支持图片搜索（`POST /v1/tools/sea
 - 408/429/5xx 重试一次；4xx 不重试；`Content Exists Risk` 转中文提示
 - `result_image_url()`：临时 `image.url` → `thumbnail_url` → `originurl`；`format_sources()`：编号 + 标题（站点）+ 来源页链接
 - 结果条数 `COUNT=4`（1~8）、最多发图 `SEND=3`
+- 短专有名词自动补作品上下文（`enrich_query` / `search_images_auto`）：实测只搜「樱羽艾玛」图片结果全跑偏（土耳其剧集/公众号文章等），
+  但文本搜索首条正好是《樱羽艾玛》百科且提到《魔法少女的魔女审判》；此时自动扩成「樱羽艾玛 立绘 魔法少女的魔女审判」再搜图，第 1 条命中 Danbooru 的 sakuraba ema
+  - 仅在 query 为 2~8 个纯汉字、文本搜索首条标题与 query 完全相同、摘要/标题含《作品名》时触发，其余原样搜，不额外花钱
+  - 拓写失败（文本搜索报错）时静默回退原词
 
 ### bot.py
 

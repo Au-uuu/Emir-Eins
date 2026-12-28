@@ -4264,6 +4264,7 @@ async def do_imgsearch(
         return
 
     count = imgsearch.result_count()
+    used_query = arg
     try:
         if has_image:
             data = await store.download(att.url)
@@ -4271,7 +4272,9 @@ async def do_imgsearch(
                 imgsearch.search_similar, data, arg, count
             )
         else:
-            results = await asyncio.to_thread(imgsearch.search_images, arg, count)
+            results, used_query = await asyncio.to_thread(
+                imgsearch.search_images_auto, arg, count
+            )
     except imgsearch.SearchError as exc:
         log.warning("[搜图] 搜索失败：%s", exc)
         await message.reply(content=f"搜图失败：{exc}")
@@ -4322,11 +4325,12 @@ async def do_imgsearch(
         msg_seq=next_msg_seq(message.id),
     )
     log.info(
-        "[搜图] %s %d 条，发图 %d 张：%s",
+        "[搜图] %s %d 条，发图 %d 张：%s%s",
         "以图搜图" if has_image else "以文搜图",
         len(results),
         sent,
         (arg or "（无补充）")[:40],
+        f"（实用查询：{used_query[:60]}）" if used_query != arg else "",
     )
 
 
