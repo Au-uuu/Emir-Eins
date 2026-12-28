@@ -120,6 +120,7 @@
 | `QQ_BOT_LINK_READ` | DeepSeek 服务端读链接/联网工具开关（默认 1，仅官方端点 + deepseek-flash 生效） |
 | `QQ_BOT_VOICE*` / `QQ_BOT_TTS_*` | DeepSeek 语音：`VOICE=1`、`VOICE_REPLY=1`（私聊语音回语音）、`TTS_VOICE=stella`（海星）/`tide`（暗潮）、`TTS_MAX_CHARS=150`、`VOICE_COOLDOWN=5`；朗读前自动去掉【标签】 |
 | `QQ_BOT_OTTO*` | 电棍活字印刷 `/活字印刷`：`OTTO=1`、`OTTO_MAX_CHARS=60`、`OTTO_YSDD=1`、`OTTO_COOLDOWN=5`、`OTTO_ASSETS=assets/otto` |
+| `QQ_BOT_IMGSEARCH*` | DeepSeek 图片搜索 `/搜图` `/以图搜图`：`IMGSEARCH=1`（复用文本 Key）、`COUNT=4`、`SEND=3`、`COOLDOWN=8`、`TIMEOUT=30`；Search API 成功 5 元/1000 次 |
 | `QQ_BOT_VIDEO_MODE` | 视频处理：`frames`（默认）/ `url` / `off`；`FRAME_INTERVAL` 10s、`MIN_FRAMES` 9、`MAX_FRAMES` 30；超上限自动放宽间隔 |
 | `QQ_BOT_ARKDATA*` / `QQ_BOT_ARKENEMY` / `QQ_BOT_ARKLORE` | 数值/敌人/语音快照路径；每日 12:00 检查 7 张上游表，只提醒不自动下载 |
 | `QQ_BOT_BILI*` | B 站解析：`BILI=1`、`MAX_MB=40`、`INTERVAL=10`、`MIN_FRAMES=9`、`MAX_FRAMES=24` |

@@ -103,6 +103,7 @@
 | 2026-12-15 | 新增 `/活字印刷`（别名 `/otto`、`/电棍`）：文字拼成电棍 OTTO 原声语音条，支持原声大碟拼音同音触发、引用消息朗读 | [otto-hzys](changes/2026-12-15-otto-hzys.md) |
 | 2026-12-15 | 功能自查：修复长期记忆摘要从不触发（过期消息先摘要再清理、回复前 ensure_summary）；人格加北京时间/未知指令纠错；语音去【标签】；搜索失败兜底 DeepSeek 深度搜索；reasoning 日志/Cooldown/文档修正 | [self-review-chat-polish](changes/2026-12-15-self-review-chat-polish.md) |
 | 2026-12-19 | 修复合并转发聊天记录被敏感词误杀：图片 URL 随机串里的 `gcd` 触发过滤；过滤前剔除 URL/附件元数据，附件行压成 [图片]/[动图] 再进模型，长记录日志截断 | [record-filter-fix](changes/2026-12-19-record-filter-fix.md) |
+| 2026-12-28 | 接入 DeepSeek Search API 图片搜索（12-25 上线）：新增 `/搜图`（以文搜图）与 `/以图搜图`（别名 /搜同款 /搜相似），返回来源列表 + 最多 3 张结果图 | [image-search](changes/2026-12-28-image-search.md) |
 
 ## 约定
 
