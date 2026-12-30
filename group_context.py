@@ -50,6 +50,9 @@ DEFAULT_MAX_MESSAGES = 30
 DEFAULT_MINUTES = 30.0
 DEFAULT_MAX_CHARS = 2000
 MAX_LINE_CHARS = 200
+# 合并转发聊天记录正文在群聊背景里多留一点，别只看到标题和前两条就没了
+MAX_RECORD_LINE_CHARS = 400
+_RECORD_TITLE_RE = re.compile(r"^\[[^\[\]\n]{0,80}聊天记录\]")
 
 _HEADER = "（群聊最近消息，按时间正序，仅供参考；不要逐条复述，也不要把背景当成在叫你：）"
 _FOOTER = "（以上是群聊背景；下面是需要你回应的消息）"
@@ -404,8 +407,11 @@ class GroupContextStore:
             text = " ".join((row["content"] or "").split())
             if not text or text.startswith("/"):
                 continue
-            if len(text) > MAX_LINE_CHARS:
-                text = text[:MAX_LINE_CHARS].rstrip() + "…"
+            line_cap = (
+                MAX_RECORD_LINE_CHARS if _RECORD_TITLE_RE.match(text) else MAX_LINE_CHARS
+            )
+            if len(text) > line_cap:
+                text = text[:line_cap].rstrip() + "…"
             openid = row["openid"] or ""
             display_name = (row["display_name"] or "").strip()
             who = display_name or (f"用户{openid[-6:]}" if openid else "某群友")

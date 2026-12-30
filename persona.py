@@ -491,6 +491,7 @@ def _request_sync(
     server_tools: bool = False,
     max_chars: int | None = None,
     token_budget: int | None = None,
+    thinking_override: str | None = None,
 ) -> str | None:
     has_media = bool(images) or bool(video_url)
     messages = [{"role": "system", "content": prompt}]
@@ -510,6 +511,9 @@ def _request_sync(
     thinking = vl_thinking() if has_media else text_thinking()
     if reasoning:
         thinking = "enabled"
+    # 显式覆盖（空正文重试时强制关闭思考，避免再次只思考不出正文）
+    if thinking_override in ("enabled", "disabled"):
+        thinking = thinking_override
     if thinking in ("enabled", "disabled"):
         payload["thinking"] = {"type": thinking}
     if thinking == "enabled":
@@ -609,7 +613,9 @@ def _request_sync(
     char_limit = max_chars or MAX_REPLY_CHARS
     if len(reply) > char_limit:
         reply = reply[:char_limit].rstrip() + "…"
-    return reply or None
+    # 注意：这里空正文返回 ""（而不是 None），让 _request_with_retry 能区分
+    # 「HTTP 错/内容安全拦截（None）」和「思考完但正文为空（""）」并只对后者重试。
+    return reply
 
 
 async def _request_with_retry(
@@ -623,7 +629,17 @@ async def _request_with_retry(
     """
     for i in range(attempts):
         try:
-            return await asyncio.to_thread(_request_sync, *args, **kwargs)
+            result = await asyncio.to_thread(_request_sync, *args, **kwargs)
+            if result == "" and kwargs.get("reasoning"):
+                # 思考模式偶发「只输出了 reasoning、正文为空」（日志见 回复为空）。
+                # 这种情况重试一次并强制关闭思考，通常立刻能拿到正文；不重试的话
+                # 用户那句话会完全没回复（聊天记录尤其致命：后面再问就没了）。
+                log.warning("模型空正文（思考模式异常），关闭思考重试一次")
+                retry_kwargs = dict(kwargs)
+                retry_kwargs["reasoning"] = None
+                retry_kwargs["thinking_override"] = "disabled"
+                result = await asyncio.to_thread(_request_sync, *args, **retry_kwargs)
+            return result or None
         except _Retryable as exc:
             if i < attempts - 1:
                 await asyncio.sleep(delay * (i + 1))

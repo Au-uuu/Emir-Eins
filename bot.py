@@ -196,6 +196,13 @@ MEDIA_NEW_TOPIC_NOTE = (  # 名字保留兼容旧测试；语义是“先判断�
     "拿不准时以当前消息为主，不要硬接旧话题。"
 )
 
+# 合并转发聊天记录：明确告诉模型这是别人转发的记录，不是它和主人的对话
+RECORD_UNDERSTANDING_NOTE = (
+    "【聊天记录】用户发来的是一份合并转发的聊天记录，下面是平台展开的记录内容。"
+    "记录里的发言者是记录中的群友/对方，不是本机也不是当前对话的延续；"
+    "请按发送者和消息顺序理解记录内容，[图片]/[动图]/[视频] 是记录里附带的媒体占位。"
+)
+
 
 def vision_media_note(meta: dict) -> str:
     """根据 collect_vision_images 填的 meta 生成媒体说明（没有则空串）。"""
@@ -209,6 +216,20 @@ def vision_media_note(meta: dict) -> str:
     frames = int(meta.get("video_frames") or 0)
     if frames > 1:
         return VIDEO_MEDIA_NOTE.format(n=frames)
+    rec = int(meta.get("record_images") or 0)
+    if rec:
+        total = int(meta.get("record_images_total") or rec)
+        if total > rec:
+            return (
+                f"【媒体说明】这份转发聊天记录里共有 {total} 张图片，前面按记录中出现的顺序"
+                f"附上了其中前 {rec} 张，不是独立发送的图片。请分别描述这些图片，"
+                "并结合聊天记录文字理解记录内容。"
+            )
+        return (
+            f"【媒体说明】这份转发聊天记录里有 {rec} 张图片，前面按记录中出现的顺序"
+            "附上了这些图片，不是独立发送的图片。请分别描述这些图片，"
+            "并结合聊天记录文字理解记录内容。"
+        )
     return ""
 
 # 引用消息（含合并转发卡片）：QQ 平台把被引用内容合成为可读文本塞进
@@ -851,6 +872,25 @@ def compact_record_content(text: str) -> str:
     return _RECORD_ATTACH_RE.sub(repl, raw)
 
 
+# 平台展开的合并转发聊天记录标题行：[群聊的聊天记录] / [张三和李四的聊天记录]
+_CHAT_RECORD_HEAD_RE = re.compile(r"^\s*\[[^\[\]\n]{0,80}聊天记录\]")
+# 记录里图片附件的 URL：附件行同一行通常带「类型:图片 ... URL:https://...」
+_RECORD_IMAGE_URL_RE = re.compile(r"类型:(?:图片|动图)[^\n]*?URL:(https?://\S+)")
+
+
+def is_chat_record_content(text: str) -> bool:
+    """是不是平台展开的合并转发聊天记录（第一行是 [xxx的聊天记录]）。"""
+    return bool(_CHAT_RECORD_HEAD_RE.match(text or ""))
+
+
+def _context_content(text: str) -> str:
+    """群聊上下文/记忆里存的内容：聊天记录先压缩附件行，尽量多保留记录正文。"""
+    raw = text or ""
+    if is_chat_record_content(raw):
+        return compact_record_content(raw).strip()[:500]
+    return _loggable_content(raw)
+
+
 def _loggable_content(text: str) -> str:
     """绑定体力会带 Cookie，日志里只留占位，绝不能把凭证写进 journal。"""
     raw = text or ""
@@ -1272,7 +1312,13 @@ def quoted_content(message) -> str:
     ]
     if not blocks:
         return ""
-    merged = _QUOTE_URL_RE.sub("URL:（略）", "\n".join(dict.fromkeys(blocks)))
+    cleaned = []
+    for t in dict.fromkeys(blocks):
+        # 引用/合并转发里的附件行同样先压成 [图片]/[动图]，否则 1200 字预算全被
+        # 文件名/尺寸/URL 吃掉，记录正文反而被截掉；剩余 URL 再统一抹成「URL:（略）」
+        t = compact_record_content(t)
+        cleaned.append(_QUOTE_URL_RE.sub("URL:（略）", t))
+    merged = "\n".join(cleaned)
     return merged[:1200]
 
 
@@ -1310,15 +1356,17 @@ def _warn_if_blank(data: bytes) -> None:
 
 
 async def collect_vision_images(
-    message, meta: dict | None = None
+    message, meta: dict | None = None, record_text: str = ""
 ) -> list[tuple[str, bytes]]:
     """
     收集消息里的图片，归一化成视觉模型能吃的 (mime, bytes)。
 
-    来源有两处：消息/引用元素的 attachments，以及引用文本里内嵌的图片 URL
-    （合并转发卡片把图以 URL: 形式写在文字摘要里）。任何一环失败（未开看图、
-    下载、格式、转换）都只跳过那一张，绝不抛异常——看图是聊天的加分项，不能
-    因为它把整条回复搞挂。调用方拿到空列表时自行退回纯文本链路。
+    来源有三处：消息/引用元素的 attachments、引用文本里内嵌的图片 URL
+    （合并转发卡片把图以 URL: 形式写在文字摘要里），以及合并转发聊天记录
+    正文里的图片附件 URL（record_text 传未压缩的记录原文，最多取前几张）。
+    任何一环失败（未开看图、下载、格式、转换）都只跳过那一张，绝不抛异常——
+    看图是聊天的加分项，不能因为它把整条回复搞挂。调用方拿到空列表时自行
+    退回纯文本链路。
 
     meta（可选）：回填媒体来源，给调用方拼「这是 GIF 抽帧/视频抽帧」的说明。
       gif=True / gif_frames=N   单发动图抽了几帧（1 = 只取到首帧）
@@ -1348,14 +1396,29 @@ async def collect_vision_images(
             if len(candidates) >= VISION_MAX_IMAGES:
                 break
 
+    # 合并转发聊天记录：图片以「[附件N] 类型:图片 ... URL:...」形式展开在正文里
+    record_urls: list[str] = []
+    if record_text and is_chat_record_content(record_text):
+        record_urls = _RECORD_IMAGE_URL_RE.findall(record_text)
+        if meta is not None and record_urls:
+            meta["record_images_total"] = len(record_urls)
+        for url in record_urls:
+            if url not in seen_urls:
+                seen_urls.add(url)
+                candidates.append((url, ""))
+            if len(candidates) >= VISION_MAX_IMAGES:
+                break
+    record_url_set = set(record_urls)
+
     out: list[tuple[str, bytes]] = []
+    record_added = 0
     for url, content_type in candidates:
         try:
             data = await store.download(url)
             data, mime, _ = ImageStore._normalize(data, content_type or None)
-            if mime == "image/gif" and len(candidates) == 1:
+            if mime == "image/gif" and len(candidates) == 1 and not record_url_set:
                 # 单发动图：抽首/中/尾几帧让模型看懂动作梗；抽帧失败退回首帧。
-                # 多图混发时名额要留给每张图，GIF 仍只看第一帧
+                # 多图混发时名额要留给每张图，GIF 仍只看第一帧（记录里的也一样）
                 frames = [
                     f
                     for f in sample_frames_png(data, VISION_GIF_FRAMES)
@@ -1377,8 +1440,12 @@ async def collect_vision_images(
                 continue
             _warn_if_blank(data)
             out.append((mime, data))
+            if url in record_url_set:
+                record_added += 1
         except Exception as exc:  # noqa: BLE001
             log.info("[视觉] 取图失败，已跳过：%s", exc)
+    if meta is not None and record_added:
+        meta["record_images"] = record_added
     return out
 
 
@@ -3357,16 +3424,18 @@ async def persona_reply(
         return
 
     # 合并转发记录：附件行压缩成 [图片]/[动图] 再进模型与记忆，别塞几万字文件名/URL
+    record_raw = content
     compacted = compact_record_content(content)
     if compacted != content:
         log.info("[人格] 合并记录已压缩：%d 字 -> %d 字", len(content), len(compacted))
         content = compacted
+    is_record = is_chat_record_content(content)
 
     reasoning = PROACTIVE_REASONING if proactive else PASSIVE_REASONING
 
     quote = quoted_content(message)
     media_meta: dict = {}
-    images = await collect_vision_images(message, media_meta)
+    images = await collect_vision_images(message, media_meta, record_text=record_raw)
     video_url = collect_video_url(message)
     video_frames_used = False
     if video_url and video_frames.enabled():
@@ -3416,7 +3485,9 @@ async def persona_reply(
 
     if not chat_cooldown.allow(scope):
         log.info("[人格] 触发限流，已跳过: scope=%s", scope)
-        if image_only:
+        # 被限流的那句也记进上下文（否则紧接着问「刚才那个呢」模型会完全不知道指什么）；
+        # 主动接话不算对话轮次，不记，避免把群聊背景当成用户对机器人说的话。
+        if not proactive:
             await append_chat(scope, content, None)
         return
 
@@ -3449,7 +3520,7 @@ async def persona_reply(
         model_text = bili_meta + "\n" + model_text
     # 材料掉率：先查企鹅物流，命中就不让模型凭印象说“去哪刷”
     penguin_ctx = ""
-    if content and content != IMAGE_ONLY_PLACEHOLDER:
+    if content and content != IMAGE_ONLY_PLACEHOLDER and not is_record:
         try:
             penguin_ctx = await asyncio.to_thread(penguin.context, content)
         except Exception as exc:  # noqa: BLE001
@@ -3459,7 +3530,7 @@ async def persona_reply(
             log.info("[材料] 已注入 %d 字：%s", len(penguin_ctx), content[:30])
     # 敌人档案：按敌人名查本地快照
     enemy_ctx = ""
-    if content and content != IMAGE_ONLY_PLACEHOLDER:
+    if content and content != IMAGE_ONLY_PLACEHOLDER and not is_record:
         try:
             enemy_ctx = await asyncio.to_thread(arkenemy.context, content)
         except Exception as exc:  # noqa: BLE001
@@ -3469,7 +3540,7 @@ async def persona_reply(
             log.info("[敌人] 已注入 %d 字：%s", len(enemy_ctx), content[:30])
     # 明日方舟干员数值：先查本地 PRTS 快照，命中就不让模型凭记忆报数字
     ark_ctx = ""
-    if content and content != IMAGE_ONLY_PLACEHOLDER:
+    if content and content != IMAGE_ONLY_PLACEHOLDER and not is_record:
         try:
             ark_ctx = await asyncio.to_thread(arkdata.context, content)
         except Exception as exc:  # noqa: BLE001
@@ -3479,7 +3550,7 @@ async def persona_reply(
             log.info("[数值] 已注入 %d 字：%s", len(ark_ctx), content[:30])
     # 干员语音/档案：按需取一小段，不整本塞进上下文
     lore_ctx = ""
-    if content and content != IMAGE_ONLY_PLACEHOLDER:
+    if content and content != IMAGE_ONLY_PLACEHOLDER and not is_record:
         try:
             lore_ctx = await asyncio.to_thread(arklore.context, content)
         except Exception as exc:  # noqa: BLE001
@@ -3490,13 +3561,13 @@ async def persona_reply(
     # 本地知识库检索（RAG，轻量 BM25）：命中就拼进提示词，让事实更准
     # 带图/视频的消息不塞 KB：图片问题容易被错误的角色条目带偏，交给视觉模型。
     kb_ctx = ""
-    if content and content != IMAGE_ONLY_PLACEHOLDER and not media:
+    if content and content != IMAGE_ONLY_PLACEHOLDER and not media and not is_record:
         kb_ctx = kb.context(content)
         if kb_ctx:
             model_text = kb_ctx + model_text
     # 全局梗库：只读本地已收录的，联网查梗走 /梗 查 或下面的搜索分支
     meme_ctx = ""
-    if content and content != IMAGE_ONLY_PLACEHOLDER:
+    if content and content != IMAGE_ONLY_PLACEHOLDER and not is_record:
         meme_text = content + (("\n" + quote) if quote else "")
         try:
             meme_ctx = await asyncio.to_thread(meme.render, meme_text)
@@ -3511,6 +3582,7 @@ async def persona_reply(
     search_should = bool(
         content
         and content != IMAGE_ONLY_PLACEHOLDER
+        and not is_record
         and not media
         and not kb_ctx
         and not ark_ctx
@@ -3551,6 +3623,7 @@ async def persona_reply(
     if (
         not media
         and not proactive
+        and not is_record
         and content
         and content != IMAGE_ONLY_PLACEHOLDER
         and not search_should
@@ -3639,6 +3712,8 @@ async def persona_reply(
     # 让主模型结合历史自己判断“延续还是新话题”，拿不准以当前消息为主。
     # 当前时间放本轮输入开头（北京时间），让人设能自然报时/知道早晚，也不污染历史缓存。
     model_text = time_note + MEDIA_NEW_TOPIC_NOTE + "\n" + model_text
+    if is_record:
+        model_text = RECORD_UNDERSTANDING_NOTE + "\n" + model_text
     # 未识别的斜杠指令（比如打错的 /语言、记错的 /xxx）：明确告诉模型按速查表纠错，
     # 不要在 persona 回复里编造不存在的功能（线上曾把不存在的指令胡诌成别的）。
     if content.startswith("/"):
@@ -3698,8 +3773,9 @@ async def persona_reply(
             read_links=link_read,
         )
     if not reply:
-        log.info("[人格] 本轮无回复: scope=%s", scope)
-        if image_only:
+        log.info("[人格] 本轮无回复，已记入上下文: scope=%s", scope)
+        # 这一轮没生成出正文也保留用户这句话，紧接着追问「刚才那记录里是啥」时才有东西可看
+        if not proactive:
             await append_chat(scope, content, None)
         return
 
@@ -4786,7 +4862,7 @@ class MyClient(botpy.Client):
                 message.group_openid,
                 message.id,
                 author_openid(message),
-                _loggable_content(content),
+                _context_content(content),
                 author_display_name(message),
             )
             await persona_reply(message, f"group:{message.group_openid}", content)
@@ -4908,7 +4984,7 @@ class MyClient(botpy.Client):
             message.group_openid,
             message.id,
             author_openid(message),
-            _loggable_content(content),
+            _context_content(content),
             author_display_name(message),
         )
 
